@@ -80,7 +80,7 @@ test('created and dropped tables, in order, also when empty', () => {
   const r = diff(reading([table('gone', 'id', 'id', [['1']]), table('kept', 'id', 'id', [])]), reading([table('empty', 'id', 'id', []), table('fresh', 'm', '', [['x']]), table('kept', 'id', 'id', [['5']])]));
   assert.deepEqual(brief(r).map((c) => c.slice(0, 2)), [['public.gone', 'removed'], ['public.kept', 'added'], ['public.fresh', 'added']]);
   assert.deepEqual(r.checked.map((c) => [c.table.name, c.rowsBefore, c.rowsAfter]), [['gone', 1, 0], ['kept', 0, 1], ['empty', 0, 0], ['fresh', 0, 1]]);
-  for (const note of [/gone was dropped/, /fresh was created/, /empty was created/]) assert.match(r.notes.join(), note);
+  for (const note of [/gone is no longer listed under this name \(dropped, renamed or made a partition\)/, /fresh was not listed under this name before \(created, renamed or no longer a partition\)/, /empty was not listed/]) assert.match(r.notes.join(), note);
 });
 
 test('one failed reading means not checked, and says which', () => {
@@ -105,6 +105,16 @@ test('views, links and notes are carried over once; a view that is also a table 
   const r = diff(reading([], { views: [t('v'), t('w')], notes: ['n'] }), reading([table('w', 'id', '', [])], { views: [t('v')], notes: ['n', 'm'], links: [link] }));
   assert.deepEqual([r.views, r.links, r.notes.slice(0, 2)], [[t('v')], [link], ['n', 'm']]);
   assert.throws(() => compare(reading([]), reading([], { database: 'sqlite' })), /different kinds/);
+});
+
+test('a changed column type gets a note, if both readings know the types', () => {
+  const typed = (columns: string, types?: string[]) => reading([{ ...table('o', columns, 'id', [['1', '1']]), ...(types && { types }) }]);
+  const before = typed('id v', ['uuid', 'integer']);
+  // The columns also changed places, which is not a change of type.
+  const notes = (after: Reading) => diff(before, after).notes;
+  assert.deepEqual(notes(typed('v id', ['text', 'uuid'])), ['The type of v in public.o changed from integer to text between the readings. Its values were compared as text.']);
+  assert.deepEqual(notes(typed('id v', ['uuid', 'integer'])), []);
+  assert.deepEqual(notes(typed('id v')), []);
 });
 
 test('links of both readings are kept, each once, also when a table or link was dropped', () => {

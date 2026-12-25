@@ -20,10 +20,10 @@ export const compare: Compare = (before, after) => {
     checked.push({ table, rowsBefore: b?.rows.length ?? 0, rowsAfter: a?.rows.length ?? 0 });
     if (b && a) compareTable(b, a, changes, notes);
     else if (a) {
-      notes.push(`${tableName(table)} was created between the readings. All its rows are listed as added.`);
+      notes.push(`${tableName(table)} was not listed under this name before (created, renamed or no longer a partition). All its rows are listed as added.`);
       compareTable({ ...a, rows: [] }, a, changes, notes);
     } else if (b) {
-      notes.push(`${tableName(table)} was dropped between the readings. All its rows are listed as removed.`);
+      notes.push(`${tableName(table)} is no longer listed under this name (dropped, renamed or made a partition). All its rows are listed as removed.`);
       compareTable(b, { ...b, rows: [] }, changes, notes);
     }
   }
@@ -35,8 +35,19 @@ export const compare: Compare = (before, after) => {
     checked, notChecked: [...notChecked.values()], views: [...views.values()],
     changes, links: mergeLinks([...before.links, ...after.links]), findings: [], notes: [...new Set(notes)],
   };
-  return { ...result, findings: findSameRowAddedTwice(result) };
+  return { ...result, findings: findSameRowAddedTwice(result, mayHoldOldRows(left, right)) };
 };
+
+/**
+ * Tables whose added rows may have been in the database all along: a table that was renamed, and a
+ * table that took in another one as a partition. A partition has the same columns as its parent, so a
+ * table that vanished puts every table with its columns in doubt.
+ */
+function mayHoldOldRows(left: ReadonlyMap<string, TableRows>, right: ReadonlyMap<string, TableRows>): Set<string> {
+  const shape = (t: TableRows): string => JSON.stringify(t.columns.toSorted());
+  const vanished = new Set([...left].filter(([id]) => !right.has(id)).map(([, t]) => shape(t)));
+  return new Set([...right].filter(([id, t]) => !left.has(id) || vanished.has(shape(t))).map(([id]) => id));
+}
 
 const byId = <T extends { readonly table: TableRef }>(items: readonly T[]): Map<string, T> => new Map(items.map((i) => [tableId(i.table), i]));
 
@@ -65,6 +76,10 @@ function compareTable(b: TableRows, a: TableRows, changes: Change[], notes: stri
   if (gone.length > 0 || extra.length > 0) {
     const what = [extra.length > 0 ? `added ${extra.join(', ')}` : '', gone.length > 0 ? `removed ${gone.join(', ')}` : ''].filter(Boolean).join('; ');
     notes.push(`The columns of ${name} changed between the readings: ${what}. Those columns were not compared; rows are compared by the columns that both readings have.`);
+  }
+  for (const column of shared) {
+    const [was, is] = [b, a].map((t) => t.types?.[t.columns.indexOf(column)]);
+    if (was !== undefined && is !== undefined && was !== is) notes.push(`The type of ${column} in ${name} changed from ${was} to ${is} between the readings. Its values were compared as text.`);
   }
   const sameKey = a.key.length === b.key.length && a.key.every((k) => b.key.includes(k));
   if (!sameKey) notes.push(`The primary key of ${name} changed between the readings. Its rows are matched by their full contents.`);

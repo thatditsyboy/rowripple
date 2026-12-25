@@ -5,11 +5,12 @@ import { tableId, tableName, type Change, type Finding, type Link, type Result, 
  *
  * Added rows of one table match if they differ only in a generated id and in times less than
  * 5 seconds apart. A false alarm costs more trust than a miss, so every doubt ends in silence.
+ * `mayHoldOldRows` has the `tableId` of each table whose added rows may not be new at all.
  */
-export function findSameRowAddedTwice(result: Result): Finding[] {
+export function findSameRowAddedTwice(result: Result, mayHoldOldRows: ReadonlySet<string>): Finding[] {
   const pointers = pointingColumns(result.links);
   const isPointer = (table: TableRef, column: string): boolean => pointers.has(columnId(table, column));
-  return [...addedByTable(result.changes).values()].flatMap(({ table, rows }) =>
+  return [...addedByTable(result.changes)].filter(([id]) => !mayHoldOldRows.has(id)).flatMap(([, { table, rows }]) =>
     groupsIn(table, rows, isPointer).map((group): Finding => ({
       rule: 'same-row-added-twice', table, changes: group.map((r) => r.at), message: messageFor(table, group),
     })));
@@ -81,8 +82,10 @@ const STARTING_VALUE = /^(0(\.0+)?|f|false|\{\}|\[\])?$/;
  */
 function isGeneratedId(table: TableRef, column: string, value: string, key: Row | null): boolean {
   const name = plain(column);
-  const isOnlyKey = key !== null && Object.keys(key).length === 1 && Object.hasOwn(key, column);
-  return (['id', 'uuid', 'guid'].includes(name) || (isOnlyKey && isNamedAfter(name, plain(table.name)))) && looksGenerated(value);
+  // Without a key, nothing says that an id is the row's own and not that of something it is about.
+  if (key === null || !looksGenerated(value)) return false;
+  if (name === 'uuid' || name === 'guid') return true;
+  return Object.hasOwn(key, column) && (name === 'id' || (Object.keys(key).length === 1 && isNamedAfter(name, plain(table.name))));
 }
 
 /** True for order_id in orders or shop_orders. False for user_id in user_settings, which says whose settings they are. */

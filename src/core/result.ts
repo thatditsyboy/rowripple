@@ -28,6 +28,8 @@ export interface TableRows {
   readonly columns: readonly string[];
   /** Each column's type as the database names it, in the order of `columns`. A changed type gets a note. */
   readonly types?: readonly string[];
+  /** For a partitioned table: a lasting id for each part, so that a newly attached part can be noticed. */
+  readonly partitions?: readonly string[];
   /** Primary key columns in key order. Empty when the table has none. */
   readonly key: readonly string[];
   /** One entry per row, in the order of `columns`. */
@@ -193,7 +195,7 @@ export interface Reader {
  * - Rows are matched by primary key. A changed key is one row removed and one added.
  * - Without a key, or if the key differs between the readings, whole rows are matched, counting duplicates.
  * - A table not checked in either reading is not checked in the Result.
- * - A table present in only one reading counts as created or dropped: its rows are added or removed, with a note.
+ * - A table present in only one reading may be new, renamed or dropped: its rows are added or removed, with a note.
  * - Changes keep the table order of the readings, then: removed, changed, added.
  */
 export type Compare = (before: Reading, after: Reading) => Result;
