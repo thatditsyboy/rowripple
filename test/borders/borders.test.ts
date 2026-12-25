@@ -29,7 +29,11 @@ const partOf = (file: string): string | undefined =>
 
 /** Blanks out comments, and text too when asked, without being fooled by one inside the other. */
 function strip(code: string, text: boolean): string {
-  return code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, (m) => (m.startsWith('/') ? ' ' : text ? "''" : m));
+  return code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`/g, (m) => {
+    if (m.startsWith('/')) return ' ';
+    if (!text) return m;
+    return m.startsWith('`') ? [...m.matchAll(/\$\{([^}]*)\}/g)].map((x) => `(${x[1]})`).join(' ') : "''";
+  });
 }
 
 export function violations(file: string, code: string): string[] {
@@ -44,10 +48,11 @@ export function violations(file: string, code: string): string[] {
     const own = target.startsWith('.');
     const to = own ? partOf(path.posix.join(path.posix.dirname(file), target)) ?? target
       : target.startsWith('node:') ? 'node' : target.split('/')[0]!;
+    if (to === 'privacy' && part !== 'privacy' && !target.endsWith('/privacy/index.ts')) { wrong.push(`${file}: may use privacy only through its index.ts`); continue; }
     if (to !== part && !allowed.includes(to) && !(own && allowed.includes(to.split('/')[0]!))) wrong.push(`${file}: may not import ${target}`);
   }
   if (!allowed.includes('node')) {
-    const used = strip(code, true).match(/(?<![.\w$])(?:process|fetch|WebSocket|EventSource|globalThis)\b(?!\s*:)/);
+    const used = strip(code, true).match(/(?<![\w$]|(?<!\.\.)\.\s*)(?:process|fetch|WebSocket|EventSource|global|globalThis)\b/);
     if (used) wrong.push(`${file}: may not use ${used[0]}`);
   }
   return wrong;
@@ -69,12 +74,15 @@ test('the check itself catches forbidden imports', () => {
     ['core/a.ts', "import{Pool}from'pg'"], ['core/a.ts', 'const { env } = process;'], ['core/a.ts', "process['env'];"], ['privacy/a.ts', 'const get = fetch; get();'],
     ['privacy/a.ts', "new EventSource('/x');"], ['core/a.ts', "const a = 'http://x'; fetch(a);"],
     ['outputs/html/a.ts', "import type { Result } from '../../core/result.ts';"], ['outputs/markdown/a.ts', "import { x } from '../json/x.ts';"],
+    ['core/a.ts', 'const a = { ...process.env };'], ['core/a.ts', 'const get = given ? fetch : null;'], ['core/a.ts', "global.fetch('x');"],
+    ['core/a.ts', "const a = `http://x`; fetch(a);"], ['core/a.ts', 'const a = `${process.pid}`;'],
+    ['outputs/html/a.ts', "import { seal } from '../../privacy/saved.ts';"],
     ['page/save/a.ts', "import type { Result } from '../../core/result.ts';"], ['outputs/a.ts', ''],
   ];
   for (const [file, code] of bad) assert.equal(violations(file, code).length, 1, `${file}: ${code}`);
   assert.deepEqual(violations('readers/postgres/a.ts', "import pg from 'pg'; import { x } from '../../core/result.ts'; import { y } from './b.ts';"), []);
   const fine: [string, string][] = [
-    ['core/a.ts', "// don't fetch, and never import 'pg'\nconst a = 'process';"], ['core/a.ts', "const a = { process: 1 }; a.process;"],
+    ['core/a.ts', "// don't fetch, and never import 'pg'\nconst a = 'process';"], ['core/a.ts', "a.process; a?.fetch; const b = `never fetch // this`;"],
     ['outputs/html/a.ts', "import type { SavedResult } from '../../privacy/index.ts';"], ['page/a.ts', "import { save } from './save/a.ts';"],
     ['page/save/a.ts', "import { html } from '../../outputs/html/a.ts';"],
   ];
