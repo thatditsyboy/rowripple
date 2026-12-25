@@ -8,6 +8,8 @@ export interface Screen {
   readonly ticks: ReadonlySet<number>;
   readonly report: SavedResult;
   readonly warning: string | null;
+  /** The text for a pull request. */
+  readonly copy: string;
   /** Something about the result that the report itself can't say. */
   readonly remark: string | null;
   readonly notice: string | null;
@@ -16,11 +18,12 @@ export interface Screen {
 /** With more columns than this, only the first table and those with a finding start open. */
 const MANY_COLUMNS = 24;
 
+const escaped = (value: string): string => value.replace(/[&<>"'`]/g, (c) => `&#${c.charCodeAt(0)};`);
 /** The real names stand here, so every one passes through this. */
-const text = (value: string): string => `<bdi>${value.replace(/[&<>"'`]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/[\0-\x08\x0b-\x1f\x7f]/g, '\uFFFD')}</bdi>`;
+const text = (value: string): string => `<bdi>${escaped(value).replace(/[\0-\x08\x0b-\x1f\x7f]/g, '\uFFFD')}</bdi>`;
 const count = (n: number, what: string): string => `${n.toLocaleString('en')} ${what}${n === 1 ? '' : 's'}`;
 
-export function saveScreen({ id, previewId, columns, ticks, report, warning, remark, notice }: Screen): string {
+export function saveScreen({ id, previewId, columns, ticks, report, warning, copy, remark, notice }: Screen): string {
   const tables = Map.groupBy(columns.map((column, i) => ({ ...column, i })), (c) => JSON.stringify([c.table.schema, c.table.name]));
   const found = new Set(report.findings.map((f) => JSON.stringify([f.table.schema, f.table.name])));
   // In the order of the report. A table whose name is hidden there can't be found in it and comes last.
@@ -43,21 +46,59 @@ ${notice === null ? '' : `<p class="box warn" role="alert">${text(notice)}</p>`}
 ${warning === null ? '' : `<p class="box warn">${text(warning)}</p>`}
 <iframe src="preview-${previewId}" title="The report as it will be saved" sandbox></iframe>
 <p>This file shows table and column names, which rows changed, and every value in the columns you tick, so read the preview before you send it.</p>
-<p><button class="main" formaction="file">Save this file</button></p></section></div>
+<p><button class="main" formaction="file">Save this file</button></p>
+<details class="copy"><summary>Copy as text for a pull request</summary><div>
+<p>A shorter version for a GitHub pull request or issue. It shows the same columns as the file. This is exactly the text that will be copied:</p>
+<iframe src="preview-copy-${previewId}" title="The text for a pull request" sandbox></iframe>
+<p><button type="button" class="copy-button" hidden>Copy as text for a pull request</button> <span class="copied" role="status"></span></p>
+<details class="raw"><summary>Copy it by hand</summary><textarea readonly rows="8" aria-label="The text for a pull request">${escaped(copy)}</textarea></details>
+</div></details></section></div>
 </form><script>${SAVE_SCRIPT}</script></body></html>
 `;
 }
+
+/** The text for a pull request as a page of its own. Between the body tags stands that text and nothing else. */
+export const copyFrame = (copy: string): string => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Text for a pull request</title><style>${COPY_STYLE}</style></head><body>${copy}</body></html>
+`;
+
+/** Close to how GitHub shows it. */
+export const COPY_STYLE = `
+${COLOURS}
+body{margin:0;padding:1rem;background:var(--panel);color:var(--ink);font:.9rem/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+h3{margin:0 0 .75rem;font-size:1.2rem}h4{margin:1.25rem 0 .5rem}p,table,details,ul{margin:0 0 .75rem}
+table{border-collapse:collapse;display:block;overflow:auto}th,td{padding:.3rem .7rem;border:1px solid var(--line);text-align:left;vertical-align:top}
+code{padding:.1rem .3rem;border-radius:4px;background:var(--bg);font:.85em var(--mono);white-space:break-spaces}summary{cursor:pointer}
+`;
 
 /** Makes a new preview after every tick. Until it is there, nothing can be saved. Without this script there is a button. */
 export const SAVE_SCRIPT = `'use strict';
 const form = document.querySelector('form');
 document.querySelector('.update').hidden = true;
 let latest = 0;
+const ready = () => { document.querySelector('.copy-button').hidden = false; };
+ready();
+form.addEventListener('click', async ({ target }) => {
+  if (!target.matches('.copy-button')) return;
+  const field = document.querySelector('.raw textarea');
+  const said = document.querySelector('.copied');
+  try {
+    await navigator.clipboard.writeText(field.value);
+    said.textContent = 'Copied. Paste it into your pull request.';
+  } catch {
+    document.querySelector('.raw').open = true;
+    field.focus();
+    field.select();
+    said.textContent = 'Your browser did not allow that. The text is selected below: copy it with Ctrl+C or Cmd+C.';
+  }
+});
 form.addEventListener('change', async ({ target }) => {
   const mine = ++latest;
   const save = document.querySelector('.main');
   save.disabled = true;
   save.textContent = 'Making the preview...';
+  // The old text must not be copied for the new choice.
+  document.querySelector('.copy').inert = true;
   try {
     const answer = await fetch('save', { method: 'POST', body: new URLSearchParams(new FormData(form)) });
     const next = new DOMParser().parseFromString(await answer.text(), 'text/html').getElementById('result');
@@ -68,7 +109,9 @@ form.addEventListener('change', async ({ target }) => {
       const frame = next.querySelector('iframe');
       // Two frames later, when it has its final width. Before that, the place would be wrong.
       if (place) frame.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => { frame.src += '#' + place; })), { once: true });
+      next.querySelector('.copy').open = document.querySelector('.copy').open;
       document.getElementById('result').replaceWith(next);
+      ready();
     }
     else save.textContent = 'This screen is closed. Open it again from the live page.';
   } catch { save.textContent = 'RowRipple has stopped, so nothing can be saved.'; }
@@ -90,6 +133,8 @@ fieldset details{margin-top:.6rem;border:1px solid var(--line);border-radius:8px
 .columns{padding:0 .9rem .6rem}label{display:flex;gap:.6rem;align-items:center;min-height:2rem;cursor:pointer}input[type=checkbox]{flex:none;width:1.15rem;height:1.15rem;margin:0;accent-color:var(--focus)}
 .box{padding:.6rem .9rem;border-radius:8px;border:1px solid var(--mod);background:var(--modbg)}
 #result{position:sticky;top:1rem}iframe{display:block;width:100%;height:calc(100vh - 27rem);min-height:20rem;border:1px solid var(--edge);border-radius:8px;background:var(--bg)}
+.copy{margin-top:1.25rem;border:1px solid var(--line);border-radius:8px;background:var(--panel)}.copy>div{padding:0 .9rem .9rem}.copy iframe{height:24rem;min-height:0}.copy[inert]{opacity:.6}
+textarea{display:block;width:100%;margin-top:.5rem;font:.8rem/1.4 var(--mono);background:var(--bg);color:inherit;border:1px solid var(--edge);border-radius:6px}
 button{font:inherit;min-height:2.75rem;padding:.4rem 1.1rem;border:1px solid var(--edge);border-radius:6px;background:var(--panel);color:inherit;cursor:pointer}
 button.main{background:var(--ink);border-color:var(--ink);color:var(--bg);font-weight:600}button:disabled{opacity:.6;cursor:default}[hidden]{display:none}
 @media(max-width:52rem){.sides{grid-template-columns:1fr}#result{position:static}}

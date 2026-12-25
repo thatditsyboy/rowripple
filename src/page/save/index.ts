@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { REPORT_FILE, REPORT_STYLE, reportHtml } from '../../outputs/html/index.ts';
+import { REPORT_FILE, REPORT_STYLE, reportHtml, tableOrder } from '../../outputs/html/index.ts';
+import { pullRequestText } from '../../outputs/markdown/index.ts';
 import type { Preview, SaveDraft } from '../../privacy/index.ts';
-import { saveScreen, SAVE_SCRIPT, SAVE_STYLE } from './screen.ts';
+import { copyFrame, COPY_STYLE, saveScreen, SAVE_SCRIPT, SAVE_STYLE } from './screen.ts';
 
 /** What the page's server sends back. */
 export interface Answer { readonly status: number; readonly headers: Readonly<Record<string, string>>; readonly body: string }
@@ -13,19 +14,20 @@ export interface SaveScreens {
   update(form: URLSearchParams): Answer;
   /** The file itself, but only if the ticks are still those of the preview. */
   file(form: URLSearchParams): Answer;
-  /** What the frame on the screen shows: byte for byte the file. */
+  /** What the frames on the screen show: byte for byte the file, and the copy for a pull request. */
   preview(id: string): Answer;
 }
 
-/** `file` is made once. Both the frame and the download get this very text. */
-interface Open { readonly draft: SaveDraft; readonly remark: string | null; readonly previewId: string; readonly ticks: ReadonlySet<number>; readonly preview: Preview; readonly file: string }
+/** `file` and `copy` are made once. The frames get the very text that is saved or copied. */
+interface Open { readonly draft: SaveDraft; readonly remark: string | null; readonly previewId: string; readonly ticks: ReadonlySet<number>; readonly preview: Preview; readonly file: string; readonly copy: string }
 
 /** Somebody may have a few of these screens open. Each holds a whole result in memory. */
 const MOST_OPEN = 4;
 
 const print = (code: string): string => `'sha256-${createHash('sha256').update(code).digest('base64')}'`;
 const SCREEN = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `default-src 'none'; style-src ${print(SAVE_STYLE)}; script-src ${print(SAVE_SCRIPT)}; connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` };
-const REPORT_POLICY = `default-src 'none'; style-src ${print(REPORT_STYLE)}; base-uri 'none'; form-action 'none'; sandbox`;
+const lockedPage = (style: string): string => `default-src 'none'; style-src ${print(style)}; base-uri 'none'; form-action 'none'; sandbox`;
+const REPORT_POLICY = lockedPage(REPORT_STYLE);
 const GONE: Answer = { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'This save screen is closed. Open it again from the live page.\n' };
 
 export function saveScreens(): SaveScreens {
@@ -35,8 +37,9 @@ export function saveScreens(): SaveScreens {
   const show = (id: string, { draft, remark }: Pick<Open, 'draft' | 'remark'>, ticks: ReadonlySet<number>, notice: string | null): Answer => {
     const preview = draft.preview(draft.columns.filter((_, i) => ticks.has(i)));
     const previewId = newId();
-    screens.set(id, { draft, remark, ticks, preview, previewId, file: reportHtml(preview.report) });
-    return { status: 200, headers: SCREEN, body: saveScreen({ id, previewId, columns: draft.columns, ticks, report: preview.report, warning: preview.warning, remark, notice }) };
+    const copy = pullRequestText(preview.report, tableOrder(preview.report));
+    screens.set(id, { draft, remark, ticks, preview, previewId, copy, file: reportHtml(preview.report) });
+    return { status: 200, headers: SCREEN, body: saveScreen({ id, previewId, columns: draft.columns, ticks, report: preview.report, warning: preview.warning, copy, remark, notice }) };
   };
   const ticksIn = (form: URLSearchParams): Set<number> => new Set(form.getAll('column').map(Number));
 
@@ -61,8 +64,12 @@ export function saveScreens(): SaveScreens {
       return { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${REPORT_POLICY}; frame-ancestors 'none'`, 'content-disposition': `attachment; filename="${REPORT_FILE}"` }, body: screen.file };
     },
     preview(id) {
-      const screen = [...screens.values()].find((s) => s.previewId === id);
-      return screen ? { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${REPORT_POLICY}; frame-ancestors 'self'` }, body: screen.file } : GONE;
+      const framed = (policy: string, body: string): Answer => ({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${policy}; frame-ancestors 'self'` }, body });
+      for (const { previewId, file, copy } of screens.values()) {
+        if (id === previewId) return framed(REPORT_POLICY, file);
+        if (id === `copy-${previewId}`) return framed(lockedPage(COPY_STYLE), copyFrame(copy));
+      }
+      return GONE;
     },
   };
 }

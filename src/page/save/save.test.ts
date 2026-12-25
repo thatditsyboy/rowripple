@@ -66,6 +66,47 @@ test('ticking a linked column warns on the screen, and the file does not hold th
   assert.doesNotMatch(framed(screens, second), /give away/);
 });
 
+const copied = (screen: Answer): string => /<textarea[^>]*>([^]*?)<\/textarea>/.exec(screen.body)![1]!.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+const copyFrameOf = (screens: SaveScreens, screen: Answer): Answer => screens.preview(`copy-${field(screen.body, 'preview')}`);
+
+test('what is copied is exactly what its frame shows, for the same ticks', () => {
+  const screens = saveScreens();
+  const first = screens.open(prepareSave(shopResult), null);
+  assert.doesNotMatch(copied(first), /order&#x|confirmed|49/);
+  const second = screens.update(form(first, box(first.body, 'emails', 'template')));
+  assert.match(copied(second), /order_confirmed/);
+  // Unescaped, the browser would turn the codes back into characters, and those would be copied.
+  assert.match(second.body, /<textarea[^>]*>&#60;h3&#62;[^<]*emails&#38;#x2e;template[^<]*<\/textarea>/);
+  const frame = copyFrameOf(screens, second);
+  assert.equal(/<body>([^]*)<\/body>/.exec(frame.body)![1], copied(second));
+  assert.equal(copyFrameOf(screens, first).status, 404, 'an old preview can no longer be read');
+  const style = createHash('sha256').update(/<style>([^]*?)<\/style>/.exec(frame.body)![1]!).digest('base64');
+  assert.equal(frame.headers['content-security-policy'], `default-src 'none'; style-src 'sha256-${style}'; base-uri 'none'; form-action 'none'; sandbox; frame-ancestors 'self'`);
+});
+
+test('the copy and the file have the same headline, words and warnings', () => {
+  const words = (html: string): string => html.replace(/<style>[^]*?<\/style>|<[^>]*>/g, ' ').replace(/&#x(\w+);/g, (_, n) => String.fromCharCode(parseInt(n, 16))).replace(/\s+/g, ' ');
+  const edit = [{ table: t('jobs'), kind: 'removed', key: null, before: { x: 'a' }, after: null }, { table: t('jobs'), kind: 'added', key: null, before: null, after: { x: 'b' } }] as const;
+  const result = { ...shopResult, changes: [...shopResult.changes, ...edit] };
+  for (const background of [[], ['emails'], ['emails', 'orders', 'stock', 'jobs']]) {
+    const draft = prepareSave(result, background.map((name) => t(name)));
+    const { report } = draft.preview([]);
+    const screens = saveScreens();
+    const screen = screens.open(draft, null);
+    const file = words(framed(screens, screen));
+    const copy = words(copied(screen));
+    const said = words(/<h3>([^]*?)<\/h3>/.exec(copied(screen))![1]!);
+    assert.ok(file.includes(said), said);
+    for (const { message } of [...report.findings, ...report.unmatched]) {
+      assert.ok(copy.replace(/ (?=[ .,])/g, '').includes(message), message);
+      assert.ok(file.includes(message), message);
+    }
+  }
+  const screens = saveScreens();
+  const first = screens.open(prepareSave(shopResult), null);
+  assert.doesNotMatch(copied(screens.update(form(first, box(first.body, 'emails', 'order_id')))), /give away/);
+});
+
 test('tables that were already changing come last in the list, with the place they have in the file', () => {
   const screens = saveScreens();
   const screen = screens.open(prepareSave(shopResult, [t('orders')]), null);
@@ -99,6 +140,7 @@ test('real names on the screen never become markup, and only a few screens stay 
   const draft = prepareSave({ ...shopResult, findings: [], links: [], changes: [{ table: t(evil, evil), kind: 'added', key: null, before: null, after: { [evil]: '1' } }] });
   const first = screens.open(draft, evil);
   assert.equal(first.body.match(/<script/g)!.length, 1);
+  assert.equal(first.body.match(/<\/textarea/g)!.length, 1);
   assert.doesNotMatch(first.body, /\0/);
   for (let i = 0; i < 4; i++) screens.open(draft, null);
   assert.equal(screens.update(form(first)).status, 404);

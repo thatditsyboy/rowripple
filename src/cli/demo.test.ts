@@ -49,6 +49,8 @@ test('the planted mistake is the only finding', async (t) => {
   const before = await reader.read();
   await fetch(`${address}order`, { method: 'POST', headers: { origin: new URL(address).origin }, body: 'token=x' });
   const { findings, notChecked } = compare(before, await reader.read());
-  assert.deepEqual(findings.map((f) => f.message), ['Look here: emails got 2 rows that differ only in id. This may be intended.']);
+  // The two emails are queued one after the other, so now and then their times differ by a millisecond.
+  assert.equal(findings.length, 1);
+  assert.match(findings[0]!.message, /^Look here: emails got 2 rows that differ only in id( and queued_at)?\. This may be intended\.$/);
   assert.deepEqual(notChecked, []);
 });
