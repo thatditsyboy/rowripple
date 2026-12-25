@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import sqlite from 'node:sqlite';
 import { test } from 'node:test';
 import { sentenceFor } from './errors.ts';
 import { DEMO_HELP, HELP, RUN_HELP } from './help.ts';
@@ -59,13 +61,21 @@ test('a mistake on the command line is explained, and never repeated', async () 
   }
 });
 
-test('the live page still refuses an own SQLite file, and says what works', async (t) => {
+test('the live page opens an own SQLite file, and stops cleanly', async (t) => {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'messages-test-'));
   t.after(() => rmSync(folder, { recursive: true }));
-  writeFileSync(path.join(folder, 'app.db'), '');
-  const { code, err } = await rowripple(['--db', './app.db'], folder);
-  assert.equal(code, 1);
-  assert.match(err, /can't open your own SQLite file yet\. This already works: npx rowripple run --db/);
+  const file = path.join(folder, 'app.db');
+  const app = new sqlite.DatabaseSync(file);
+  app.exec('CREATE TABLE a (id INTEGER PRIMARY KEY)');
+  app.close();
+  const tool = spawn(process.execPath, [path.join(import.meta.dirname, '../main.ts'), '--db', './app.db'], { cwd: folder, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => tool.kill('SIGKILL'));
+  let out = '';
+  for await (const part of tool.stdout) { out += part; if (/http:\/\/127\.0\.0\.1:\d+\//.test(out)) break; }
+  assert.match(out, /http:\/\/127\.0\.0\.1:\d+\//);
+  tool.kill('SIGINT');
+  assert.deepEqual(await once(tool, 'exit'), [0, null]);
+  assert.deepEqual(readdirSync(folder), ['app.db']);
 });
 
 test('versions of Node that lack what we need', () => {

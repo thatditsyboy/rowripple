@@ -8,9 +8,6 @@ import { limitsText } from '../core/limits.ts';
 import { run } from './run.ts';
 import { watch } from './watch.ts';
 
-/** `watch` can do it. Switch this on once the review of the SQLite reader allows it. */
-const OPENS_OWN_SQLITE_FILES: boolean = false;
-
 /** Takes what follows "rowripple" on the command line and returns the exit code. */
 export async function program(args: readonly string[]): Promise<number> {
   const [command, ...rest] = args;
@@ -49,9 +46,6 @@ function readOptions(args: readonly string[]) {
 async function live(db: string | undefined): Promise<number> {
   const database = await chooseDatabase({ db });
   if (!database) return 1; // chooseDatabase has said why
-  if (database.kind === 'sqlite' && !OPENS_OWN_SQLITE_FILES) {
-    throw new Error("The live page can't open your own SQLite file yet. This already works: npx rowripple run --db ./app.db -- npm test, with your file and your command.");
-  }
   await watch(database);
   return 0;
 }

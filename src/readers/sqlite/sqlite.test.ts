@@ -317,6 +317,16 @@ test('computed columns and views that would take for ever do not stop a reading'
   assert.equal(reading!.views.length, 61);
 });
 
+test('computed columns that join a text many times are left out, a full name is not', async (t) => {
+  const joined = Array.from({ length: 20 }, () => 'a').join(' || ');
+  const file = make(t, `CREATE TABLE long (a, b AS (${joined})); INSERT INTO long (a) VALUES ('x');
+    CREATE TABLE people (first, last, name AS (first || ' ' || last)); INSERT INTO people (first, last) VALUES ('Ada', 'Example')`);
+  const reading = await readOnce(file);
+  assert.deepEqual(rows(reading, 'long'), [["x"]]);
+  assert.deepEqual(rows(reading, 'people'), [['Ada', 'Example', 'Ada Example']]);
+  assert.match(reading.notes.join(), /long has computed columns that are not shown.*: b\./);
+});
+
 test('pipes in place of side files are refused, also after the start', { skip: process.platform === 'win32' && 'Windows has no such files' }, async (t) => {
   for (const ends of [['-journal'], ['-wal', '-shm']]) {
     const file = make(t, 'CREATE TABLE v (a)');

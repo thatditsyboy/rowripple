@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import { added, assertNotChecked, changed, find, look, observe, read, rowsOf, sleep, within, type Case } from './harness.ts';
+import { added, assertNotChecked, changed, find, look, observe, PLAIN, read, rowsOf, sleep, within, type Case } from './harness.ts';
 import { assertLinks } from './shared-cases.ts';
 import type { SqliteDb } from './sqlite-db.ts';
 
@@ -209,7 +209,7 @@ export const sqliteBusyCases: SqliteCase[] = [
         await other.run('BEGIN EXCLUSIVE');
         const outcome = await within(15_000, 'a reading of a busy file', t.open().then((r) => r.read()).then(() => undefined, (error: Error) => error));
         assert.ok(outcome, 'a reading that could not see any table must fail');
-        assert.match(outcome.message, /^[A-Z][^\n.!?]{15,200}\.$/, 'the error is not one plain sentence');
+        assert.match(outcome.message, PLAIN, 'the error is not one plain sentence');
         assert.doesNotMatch(outcome.message, /SQLITE|database is locked/i, "the error repeats SQLite's own words");
       } finally { await other.close(); }
     },

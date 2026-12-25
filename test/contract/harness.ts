@@ -207,3 +207,6 @@ export async function productComparer(): Promise<[string, Comparer][]> {
     return result;
   }]];
 }
+
+/** What happened, and if it helps what to do next: one or two plain sentences on one line. */
+export const PLAIN = /^[A-Z][^\n.!?]{10,200}\.(?: [A-Z][^\n.!?]{5,200}\.)?$/;

@@ -74,6 +74,8 @@ export function readSource(db: DatabaseSync, name: string, sql: string): Source 
 /** Functions that take no longer than their input is long, and whose result is not much longer. */
 const QUICK = /^(json_extract|->>?|json_type|json_valid|json_array_length|coalesce|ifnull|nullif|iif|lower|upper|substr|substring|length|octet_length|round|abs|sign|floor|ceil|ceiling|typeof|unicode|date|time|datetime|julianday|unixepoch|strftime|min|max|[lr]?trim\(1\)$)(\(|$)/;
 const MOST_STEPS = 1000;
+/** Joining a long text to itself costs the square of the number of parts. A full name needs two joins. */
+const MOST_JOINS = 10;
 
 /** A computed column is worked out while it is read, and nothing can stop SQLite once it has started. */
 function areQuick(db: DatabaseSync, table: string, sql: string, computed: readonly string[]): boolean {
@@ -82,7 +84,7 @@ function areQuick(db: DatabaseSync, table: string, sql: string, computed: readon
   if (computed.some((c) => words.filter((w) => w === fold(c)).length > 1)) return false;
   try {
     const steps = db.prepare(`EXPLAIN SELECT ${computed.map(quoteName).join(', ')} FROM ${APP}.${quoteName(table)} NOT INDEXED`).all();
-    return steps.length <= MOST_STEPS && steps.every((s) => !/Func/.test(String(s['opcode'])) || QUICK.test(String(s['p4'])));
+    return steps.length <= MOST_STEPS && steps.filter((s) => s['opcode'] === 'Concat').length <= MOST_JOINS && steps.every((s) => !/Func/.test(String(s['opcode'])) || QUICK.test(String(s['p4'])));
   } catch { return false; } // The column needs a function that only the app has.
 }
 

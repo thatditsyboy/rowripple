@@ -19,6 +19,7 @@ export const LIMITS: readonly Limit[] = [
   { title: 'Connection poolers', text: 'RowRipple has not been tested with a real PgBouncer. Give it the address of Postgres itself, not of the pooler.' },
   { title: 'Attached SQLite files', text: "An app can attach a second SQLite file to its first one. RowRipple sees only the file you name, and can't notice the other." },
   { title: 'SQLite apps that never wait', text: 'While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked".' },
+  { title: 'Memory', text: 'RowRipple keeps what it reads in memory. A database with several hundred megabytes of text can need about 1 GB.' },
   { title: 'Unusual SQLite files', text: 'A very unusual SQLite file can keep RowRipple so busy that Ctrl+C does nothing. Close the terminal window then.' },
 ];
 export const IN_HELP = 3;
