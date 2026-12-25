@@ -9,7 +9,8 @@ import { terminal, type Terminal } from './terminal.ts';
 /** What to do after the search. */
 export type Next =
   | { readonly kind: 'stop'; readonly message: string }
-  | { readonly kind: 'confirm' | 'choose' | 'type'; readonly question: string };
+  | { readonly kind: 'confirm'; readonly question: string; /** What Enter alone means. */ readonly enterIsYes: boolean }
+  | { readonly kind: 'choose' | 'type'; readonly question: string };
 
 const USE_DB = 'npx rowripple --db postgres://USER:PASSWORD@localhost:5432/NAME';
 
@@ -29,8 +30,12 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   }
   if (!first) return { kind: 'type', question: `${nothing}To see RowRipple on a small demo shop instead: npx rowripple demo\nPaste the address of your local database (it stays hidden), or press Enter to stop: ` };
   const hidden = copies > 0 ? `Not offered: ${copies} test, shadow or replica ${copies === 1 ? 'database' : 'databases'}. Use --db for those.\n` : '';
-  if (candidates.length === 1) return { kind: 'confirm', question: `${notes}${hidden}Found in ${first.source}: ${first.label}. Read it? [Y/n] ` };
-  const list = shown.map((c, i) => `  ${i + 1}. ${c.label} (${c.source})\n`).join('');
+  if (candidates.length === 1) {
+    const found = `${notes}${hidden}Found in ${first.source}: ${first.label}.`;
+    return first.doubt === undefined ? { kind: 'confirm', question: `${found} Read it? [Y/n] `, enterIsYes: true }
+      : { kind: 'confirm', question: `${found}\n${first.doubt}\nRead it anyway? [y/N] `, enterIsYes: false };
+  }
+  const list = shown.map((c, i) => `  ${i + 1}. ${c.label} (${c.source})\n${c.doubt === undefined ? '' : `     ${c.doubt}\n`}`).join('');
   const more = candidates.length > shown.length ? `  ${candidates.length - shown.length} more are not shown. Use --db for those.\n` : '';
   return { kind: 'choose', question: `${notes}${hidden}Found ${candidates.length} databases:\n${list}${more}Which one should RowRipple read? [1-${shown.length}, Enter to stop] ` };
 }
@@ -44,7 +49,14 @@ export interface Options {
 
 /** The database the user agreed to, or null. Then the reason is already on the screen. */
 export async function chooseDatabase(options: Options = {}): Promise<Database | null> {
-  const { db, folder = process.cwd(), env = process.env, terminal: screen = terminal } = options;
+  const screen = options.terminal ?? terminal;
+  // Before the search, which takes a moment: nothing typed from now on may be shown.
+  if (options.db === undefined && screen.interactive) screen.takeKeyboard();
+  try { return await choose(options, screen); } finally { screen.releaseKeyboard(); }
+}
+
+async function choose(options: Options, screen: Terminal): Promise<Database | null> {
+  const { db, folder = process.cwd(), env = process.env } = options;
   const localhost = await (options.localhost ?? localhostAddresses)();
   const use = (text: string, where: string): Database | null => {
     const read = readAddress(text, where, folder, env, localhost);
@@ -58,7 +70,7 @@ export async function chooseDatabase(options: Options = {}): Promise<Database | 
   if (next.kind === 'stop') { screen.write(next.message); return null; }
   const answer = (await screen.ask(next.question, next.kind === 'type'))?.trim();
   if (next.kind === 'type' && answer) return use(answer, 'That address');
-  const chosen = next.kind === 'confirm' && answer !== undefined && /^(?:y|yes)?$/i.test(answer) ? found.candidates[0]
+  const chosen = next.kind === 'confirm' && answer !== undefined && (/^y(?:es)?$/i.test(answer) || (answer === '' && next.enterIsYes)) ? found.candidates[0]
     : next.kind === 'choose' && /^[1-9]$/.test(answer ?? '') ? found.candidates[Number(answer) - 1] : undefined;
   if (!chosen) screen.write(`Stopped. Nothing was read. To name a database yourself: ${USE_DB}\n`);
   return chosen?.database ?? null;

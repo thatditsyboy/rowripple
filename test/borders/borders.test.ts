@@ -21,7 +21,8 @@ const MAY_IMPORT: Record<string, readonly string[]> = {
   'outputs/markdown': ['privacy'],
   page: ['core', 'session', 'privacy', 'outputs', 'page/save', 'node'],
   'page/save': ['privacy', 'outputs', 'node'],
-  cli: ['core', 'readers', 'session', 'outputs', 'page', 'node'],
+  demo: ['node'],
+  cli: ['core', 'readers', 'session', 'outputs', 'page', 'demo', 'node'],
 };
 
 const partOf = (file: string): string | undefined =>

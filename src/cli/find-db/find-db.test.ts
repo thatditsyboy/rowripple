@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test, type TestContext } from 'node:test';
 import type { Database } from '../../core/result.ts';
 import { chooseDatabase, decide, type Options } from './index.ts';
 import { search } from './search.ts';
+import { terminalOn } from './terminal.ts';
 
 const SECRET = 'hunter2';
 const url = (name: string, host = 'localhost:5433'): string => `postgres://dev:${SECRET}@${host}/${name}`;
 
 function folderWith(t: TestContext, files: Record<string, string>): string {
-  const folder = mkdtempSync(path.join(os.tmpdir(), 'find-db-'));
+  const folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'find-db-')));
   t.after(() => rmSync(folder, { recursive: true }));
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
@@ -28,7 +30,7 @@ async function run(folder: string, answers: (string | null)[] | null, options: O
   const database = await chooseDatabase({
     folder, env: {}, localhost: async () => ['127.0.0.1'], ...options,
     terminal: {
-      interactive: answers !== null, write: (text) => { screen += text; },
+      interactive: answers !== null, write: (text) => { screen += text; }, takeKeyboard: () => {}, releaseKeyboard: () => {},
       ask: async (question, hidden) => { screen += question; asked.push(hidden); return answers!.shift() ?? null; },
     },
   });
@@ -81,7 +83,7 @@ test('--db skips the search and the question', async (t) => {
   assert.equal((await run(folder, null, { db: '' })).database, null);
   const remote = await run(folder, null, { db: url('other', 'db.example.com') });
   assert.equal(remote.database, null);
-  assert.match(remote.screen, /The address after --db leads to db\.example\.com, which is not this computer/);
+  assert.match(remote.screen, /The address after --db leads to db\.example\.com\. RowRipple can't tell/);
 });
 
 test('without a terminal nothing is guessed', async (t) => {
@@ -95,7 +97,6 @@ test('without a terminal nothing is guessed', async (t) => {
 test('a refused address is mentioned next to a usable one, and alone it stops', async (t) => {
   const both = await run(folderWith(t, { '.env.local': `DATABASE_URL=${url('live', 'db.example.com')}`, '.env': `DATABASE_URL=${url('shop')}` }), ['']);
   assert.match(both.screen, /^The address in \.env\.local leads to db\.example\.com[^]*Found in \.env: shop/);
-  assert.equal(nameOf(both.database), 'shop');
   const alone = await run(folderWith(t, { '.env': `DATABASE_URL=${url('shop', 'db:5432')}` }), ['']);
   assert.deepEqual([alone.database, alone.asked], [null, []]);
   assert.match(alone.screen, /only inside Docker/);
@@ -142,13 +143,13 @@ test('apps and packages are searched, and links out of the folder are not follow
   symlinkSync(path.join(outside, '.env'), path.join(folder, '.env'));
   symlinkSync('../../packages/server/.env.local', path.join(folder, 'apps/api/.env.local'));
   assert.deepEqual(sources(folder), ['apps/api/.env', 'apps/api/.env.local, PG_DATABASE_URL']);
-  assert.deepEqual(search(folder, {}).unclear, ['.env is a link to a place outside this folder, so it was not read.']);
+  assert.deepEqual(search(folder, {}).refused, ['.env is a link to a place outside this folder, so it was not read.']);
 });
 
 test('only so many folders are searched, and that is said', (t) => {
   const folder = folderWith(t, { 'apps/z/.env': `DATABASE_URL=${url('z')}` });
   for (let i = 0; i < 200; i++) mkdirSync(path.join(folder, `apps/a${i}`));
-  assert.match(search(folder, {}).unclear.join(), /only the first 200/);
+  assert.match(search(folder, {}).unclear.join(), /Only the first 200/);
 });
 
 test('any variable with a Postgres address counts, DATABASE_URL and the main folder first', (t) => {
@@ -228,4 +229,108 @@ test('separate parts obey the same rules as an address', async (t) => {
   const { database, screen } = await run(folderWith(t, { '.env': 'POSTGRES_HOST=db.example.com\nPOSTGRES_USER=dev\nPOSTGRES_DB=shop\nPOSTGRES_PASSWORD=hunter2' }), ['']);
   assert.equal(database, null);
   assert.match(screen, /built from \.env, POSTGRES_\* leads to db\.example\.com/);
+});
+
+test('Enter means no for a database the app probably does not use', async (t) => {
+  const cases: [Record<string, string>, RegExp][] = [
+    [{ '.env': `DATABASE_URL=${url('main', 'db')}\nSHADOW_DATABASE_URL=${url('x')}` }, /marks a test, shadow or replica copy/],
+    [{ '.env': `TEST_DATABASE_URL=${url('x')}` }, /marks a test, shadow or replica copy/],
+    [{ '.env.local': `DATABASE_URL=${url('main', 'db.example.com')}`, '.env': `DATABASE_URL=${url('x')}` }, /\.env\.local comes first for the app but can't be used/],
+    [{ '.env.local': 'x'.repeat(200_001), '.env': `DATABASE_URL=${url('x')}` }, /\.env\.local comes first for the app but can't be used/],
+  ];
+  for (const [files, why] of cases) {
+    const folder = folderWith(t, files);
+    const { database, screen } = await run(folder, ['']);
+    assert.equal(database, null, screen);
+    assert.match(screen, why);
+    assert.match(screen, /Read it anyway\? \[y\/N\] /);
+    assert.equal(nameOf((await run(folder, ['y'])).database), 'x');
+  }
+});
+
+test('a SQLite link out of the folder shows its target, and Enter means no', async (t) => {
+  const outside = path.join(folderWith(t, { 'other.db': '' }), 'other.db');
+  const folder = folderWith(t, { '.env': 'DATABASE_URL=file:./data.db' });
+  symlinkSync(outside, path.join(folder, 'data.db'));
+  const { database, screen } = await run(folder, ['']);
+  assert.equal(database, null);
+  assert.ok(screen.includes(`SQLite file ${outside}.\nThis file is outside the folder`), screen);
+  assert.equal(nameOf((await run(folder, ['y'])).database), outside);
+});
+
+test('.env.development.local comes first', (t) => {
+  const line = (name: string): string => `DATABASE_URL=${url(name)}`;
+  assert.deepEqual(sources(folderWith(t, { '.env': line('a'), '.env.development': line('b'), '.env.local': line('c'), '.env.development.local': line('d') })),
+    ['.env.development.local', '.env.local', '.env.development', '.env']);
+});
+
+test('the largest allowed files are searched in under a second', { timeout: 20_000 }, (t) => {
+  const fill = (line: (i: number) => string): string => { let text = ''; for (let i = 0; text.length < 199_000; i++) text += `${line(i)}\n`; return text.slice(0, 199_000); };
+  const kinds: Record<string, (i: number) => string> = {
+    settings: (i) => `A${i}_DB_TYPE=pg\nA${i}_DB_NAME=x\nA${i}_DB_HOST=h`, addresses: (i) => `U${i}=postgres://u@localhost/d${i}`,
+    remote: (i) => `U${i}=postgres://u@db.example.com/d${i}`, prefixes: (i) => `${'A_'.repeat(45)}${i}_DB_NAME=x`, 'one long name': () => `DB_TYPE=pg\n${'A_'.repeat(99_000)}DB_NAME=x`, 'PG names': (i) => `PG${i}=$PG${i + 1}`,
+  };
+  for (const [what, line] of Object.entries(kinds)) {
+    const text = fill(line);
+    const folder = folderWith(t, Object.fromEntries(['.env', '.env.local', 'apps/a/.env', 'apps/b/.env', 'apps/c/.env'].map((name) => [name, text])));
+    const start = performance.now();
+    decide(search(folder, {}), true);
+    const took = performance.now() - start;
+    assert.ok(took < 1000, `${what}: ${Math.round(took)} ms`);
+  }
+});
+
+test('only so much is read in all', (t) => {
+  const text = 'x'.repeat(190_000);
+  const found = search(folderWith(t, { '.env.development.local': text, '.env.local': text, '.env.development': text, '.env': `DATABASE_URL=${url('shop')}` }), {});
+  assert.match(found.refused.join(), /^\.env\.development was not read, because it is too large/);
+  assert.equal(found.candidates.length, 1);
+});
+
+/** A keyboard and a screen without a real terminal. */
+function desk(): { keyboard: PassThrough & { raw: boolean[] }; shown: () => string; terminal: ReturnType<typeof terminalOn> } {
+  const raw: boolean[] = [];
+  const keyboard = Object.assign(new PassThrough(), { isTTY: true, raw, setRawMode: (on: boolean) => raw.push(on) });
+  const screen = Object.assign(new PassThrough(), { isTTY: true });
+  let text = '';
+  screen.on('data', (part) => { text += part; });
+  return { keyboard, shown: () => text, terminal: terminalOn(keyboard, screen) };
+}
+const until = async (ready: () => boolean): Promise<void> => { while (!ready()) await new Promise((resolve) => setTimeout(resolve, 5)); };
+
+test('keys pressed before the question do not answer it', { timeout: 10_000 }, async () => {
+  for (const hidden of [false, true]) {
+    const { keyboard, shown, terminal } = desk();
+    keyboard.write('early\r');
+    const answer = terminal.ask('Read it? ', hidden);
+    // Each key starts the wait again, as when Enter is held down.
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      assert.equal(shown(), '');
+      keyboard.write('also early\r');
+    }
+    await until(() => shown().includes('Read it?'));
+    keyboard.write('later\r');
+    assert.equal(await answer, 'later');
+    assert.equal(shown().includes('early'), false);
+    assert.equal(shown().includes('later'), !hidden);
+  }
+});
+
+test('Ctrl+C before the question stops', { timeout: 10_000 }, async () => {
+  const { keyboard, shown, terminal } = desk();
+  keyboard.write('\x03');
+  assert.equal(await terminal.ask('Read it? ', false), null);
+  assert.equal(shown(), '');
+});
+
+test('typing is kept off the screen from before the search until the end', { timeout: 10_000 }, async (t) => {
+  const { keyboard, terminal } = desk();
+  let atSearch: boolean[] = [];
+  const choosing = chooseDatabase({ folder: folderWith(t, {}), env: {}, terminal, localhost: async () => { atSearch = [...keyboard.raw]; return ['127.0.0.1']; } });
+  setTimeout(() => keyboard.write('\x03'), 20);
+  assert.equal(await choosing, null);
+  assert.deepEqual(atSearch, [true]);
+  assert.equal(keyboard.raw.at(-1), false);
+  assert.ok(keyboard.isPaused());
 });

@@ -1,4 +1,4 @@
-import { valueOf, type Env, type EnvFile } from './env-file.ts';
+import type { EnvFile, Values } from './env-file.ts';
 
 /**
  * Finds databases that a file describes in separate variables under one prefix, such as DB_HOST and
@@ -26,21 +26,29 @@ const KIND = new RegExp(`^(${PREFIX})(?:CONNECTION|CLIENT|TYPE|ENGINE|DIALECT|DR
 const POSTGRES_PREFIX = /(?:^|_)(?:POSTGRES|POSTGRESQL|POSTGRESDB|PG)_?$/;
 const POSTGRES_KIND = /postgres|postgis|pgsql|psycopg|^pg$/i;
 
-export function partsIn(file: EnvFile, env: Env): Group[] {
+export function partsIn(file: EnvFile, valueOf: Values): Group[] {
   const names = [...file.keys()];
-  const kinds = names.flatMap((name) => {
+  /** Whether everything said about the kind of database under a prefix means Postgres. */
+  const kinds = new Map<string, boolean>();
+  for (const name of names) {
     const prefix = KIND.exec(name)?.[1];
-    const value = prefix === undefined ? '' : valueOf(name, file, env)?.trim() ?? '';
-    return prefix === undefined || value === '' ? [] : [{ prefix, postgres: POSTGRES_KIND.test(value) }];
-  });
+    const value = prefix === undefined ? undefined : valueOf(name)?.trim();
+    if (prefix !== undefined && value) kinds.set(prefix, POSTGRES_KIND.test(value) && kinds.get(prefix) !== false);
+  }
+  const every = [...kinds.values()];
+  const all = every.length > 0 ? every.every(Boolean) : undefined;
   return [...new Set(names.flatMap(prefixesOf))].flatMap((prefix) => {
     // DB_TYPE also speaks for DB_POSTGRESDB_HOST. Without such a line, any other in the file counts.
-    const own = kinds.filter((kind) => prefix.startsWith(kind.prefix));
-    const said = own.length > 0 ? own : kinds;
-    if (said.some((kind) => !kind.postgres)) return [];
-    return group(prefix, said.length > 0 || POSTGRES_PREFIX.test(prefix), file, env);
+    const own = startsOf(prefix).flatMap((start) => kinds.get(start) ?? []);
+    const saysPostgres = own.length > 0 ? own.every(Boolean) : all;
+    if (saysPostgres === false) return [];
+    return group(prefix, saysPostgres === true || POSTGRES_PREFIX.test(prefix), file, valueOf);
   });
 }
+
+/** For DB_POSTGRESDB_: DB_ and DB_POSTGRESDB_. */
+const startsOf = (prefix: string): string[] =>
+  [...prefix.matchAll(/_|[^_]$/g)].map((end) => prefix.slice(0, end.index + 1));
 
 /** POSTGRES_DB_HOST can belong to POSTGRES_ or to POSTGRES_DB_. The other variables decide. */
 function prefixesOf(name: string): string[] {
@@ -49,11 +57,11 @@ function prefixesOf(name: string): string[] {
   return Object.values(WORDS).flat().filter((word) => name.endsWith(word)).map((word) => name.slice(0, -word.length)).filter((prefix) => whole.test(prefix));
 }
 
-function group(prefix: string, isPostgres: boolean, file: EnvFile, env: Env): Group[] {
+function group(prefix: string, isPostgres: boolean, file: EnvFile, valueOf: Values): Group[] {
   const parts: [string, string][] = [];
   for (const [part, words] of Object.entries(WORDS)) {
     for (const word of words) {
-      const value = file.has(prefix + word) ? valueOf(prefix + word, file, env)?.trim() : undefined;
+      const value = file.has(prefix + word) ? valueOf(prefix + word)?.trim() : undefined;
       if (value) { parts.push([part, value]); break; }
     }
   }

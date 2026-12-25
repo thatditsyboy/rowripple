@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { test } from 'node:test';
 import type { PostgresDatabase } from '../../core/result.ts';
-import { isLoopback, readAddress, type Read } from './address.ts';
+import { isLoopback, isNetworkPath, readAddress, type Read } from './address.ts';
 import type { Env } from './env-file.ts';
 
 const SECRET = 'hunter2';
@@ -81,7 +81,7 @@ const elsewhere: [string, Env?][] = [
   ['postgres://localhost:hunter2@db.example.com/shop'], ['postgres:///shop', { PGHOST: 'db.example.com' }], ['postgres://localhost/shop', { PGHOSTADDR: '10.0.0.5' }],
 ];
 for (const [address, env] of elsewhere) {
-  test(`not this computer: ${address} ${env ? JSON.stringify(env) : ''}`, () => refused(read(address, env), /is not this computer/));
+  test(`not this computer: ${address} ${env ? JSON.stringify(env) : ''}`, () => refused(read(address, env), /can't tell that this is your own computer/));
 }
 
 test('other ways to lead a connection away', () => {
@@ -100,11 +100,12 @@ test('loopback addresses', () => {
 
 test('a Docker name gets a suggestion without the password', () => {
   const r = read('postgres://dev:hunter2@postgres:5432/shop');
-  refused(r, /"postgres".*only inside Docker.*npx rowripple --db postgres:\/\/\.\.\.@localhost:5432\/shop /);
+  refused(r, /"postgres".*only inside Docker.*docker ps.*0\.0\.0\.0:5433->5432\/tcp.*npx rowripple --db postgres:\/\/USER:PASSWORD@localhost:PORT\/shop$/);
   assert.ok('refused' in r && !r.refused.includes('dev'));
   refused(read('postgres://dev:hunter2@host.docker.internal/shop'), /only inside Docker/);
   // The suggestion is made to be copied into a shell.
-  refused(read('postgres://dev:hunter2@db/shop$(id)'), /localhost:5432\/NAME /);
+  refused(read('postgres://dev:hunter2@db/shop$(id)'), /localhost:PORT\/NAME$/);
+  refused(read(`postgres://dev:hunter2@db/${'x'.repeat(80)}`), /localhost:PORT\/NAME$/);
 });
 
 for (const address of [
@@ -127,7 +128,7 @@ test('characters that rewrite the screen are not shown', () => {
 });
 
 test('SQLite files', (t) => {
-  const folder = mkdtempSync(path.join(os.tmpdir(), 'find-db-'));
+  const folder = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'find-db-')));
   t.after(() => rmSync(folder, { recursive: true }));
   mkdirSync(path.join(folder, 'prisma'));
   for (const f of ['app.db', 'my app.db', 'prisma/dev.db', 'two.db', 'prisma/two.db']) writeFileSync(path.join(folder, f), '');
@@ -143,9 +144,36 @@ test('SQLite files', (t) => {
     assert.deepEqual(r.database, { kind: 'sqlite', file });
     assert.equal(r.label, `SQLite file ${path.relative(folder, file)}`);
   }
+  // A link is shown and handed on as the place it leads to.
+  symlinkSync('prisma/dev.db', path.join(folder, 'link.db'));
+  const linked = at('file:link.db');
+  assert.ok('database' in linked);
+  assert.deepEqual(linked, { database: { kind: 'sqlite', file: path.join(folder, 'prisma/dev.db') }, label: 'SQLite file prisma/dev.db' });
+  // Elsewhere this is an odd but ordinary file name. On Windows it is another computer.
+  if (process.platform !== 'win32') {
+    writeFileSync(path.join(folder, '\\\\server\\x.db'), '');
+    for (const address of ['file:\\\\server\\x.db', 'sqlite://\\\\server\\x.db', 'sqlite:///\\\\server\\x.db']) refused(at(address), /isn't there/);
+    refused(at('\\\\server\\x.db'), /not written/);
+  }
   refused(at('file:two.db'), /fits two/);
   refused(at('file:hunter2.db'), /isn't there/);
   refused(at('sqlite:///prisma'), /isn't there/);
   refused(at('file://server/share/hunter2.db'), /isn't there/);
   for (const address of ['sqlite://', 'sqlite://:memory:', 'sqlite::memory:']) refused(at(address), /in memory/);
+});
+
+test('paths that Windows would look for on another computer', () => {
+  for (const text of ['//evil.example/pipe/pg', '\\\\evil.example\\pipe\\pg', '/\\evil.example/pipe', '\\/evil.example/pipe', '/??/UNC/evil.example/x', '\\??\\UNC\\evil.example', '/tmp/..\\\\evil.example']) assert.ok(isNetworkPath(text), text);
+  for (const text of ['/tmp', '/var/run/postgresql', './app.db', 'C:\\data\\app.db', 'C:/data/app.db']) assert.ok(!isNetworkPath(text), text);
+  for (const address of ['postgres://u:hunter2@%2F%2Fevil.example%2Fpipe%2Fpg/x', 'postgres://u:hunter2@/x?host=%2F%5Cevil.example', 'host=//evil.example/pipe dbname=x password=hunter2']) refused(read(address), /can lead to another computer/);
+  refused(read('postgres:///x', { PGHOST: '//evil.example/pipe' }), /can lead to another computer/);
+});
+
+test('a name that looks like a token is shortened', () => {
+  const label = (user: string): string => accepted(read(`postgres://${user}@localhost/shop`)).label;
+  for (const token of ['ghp_secret123', 'sk-live-abc', 'AKIAIOSFODNN7EXAMPLE', '9f86d081884c7d659a2feaa0c55ad015']) {
+    assert.equal(label(token), `shop on localhost:5432, user ${token.slice(0, 4)}... (shortened)`);
+  }
+  for (const name of ['dev', 'my_app_development_2', 'production2024database', 'internationalisation_owner']) assert.equal(label(name), `shop on localhost:5432, user ${name}`);
+  refused(read('postgres://u@ghp_hunter2/x'), /"ghp_\.\.\. \(shortened\)"/);
 });

@@ -5,9 +5,10 @@ export type Env = Readonly<Record<string, string | undefined>>;
 interface Entry { readonly text: string; /** In single quotes, where $ has no meaning. */ readonly literal: boolean }
 export type EnvFile = ReadonlyMap<string, Entry>;
 
-/** A file can refer to itself or multiply its own size. No real address needs this many references. */
-const MOST_REFERENCES = 100;
+/** Far beyond any real address. They keep the work in proportion to the size of the file. */
 const LONGEST_VALUE = 10_000;
+const DEEPEST_NESTING = 10;
+const GROWTH = 10;
 
 export function parseEnvFile(source: string): EnvFile {
   const text = source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
@@ -45,31 +46,44 @@ function restOfLine(text: string, at: number): string {
 }
 
 /** A # starts a comment only after a space: passwords contain # too. */
-const withoutComment = (line: string): string => line.replace(/(?:^|\s)#.*$/, '').trim();
+function withoutComment(line: string): string {
+  const comment = line.search(/(?:^|\s)#/);
+  return (comment === -1 ? line : line.slice(0, comment)).trim();
+}
 
-/**
- * The value of `name` with its references filled in, from the file first and then from `env`.
- * Undefined if a reference has no value, or if the value needs a command to be run.
- */
-export function valueOf(name: string, file: EnvFile, env: Env): string | undefined {
-  let left = MOST_REFERENCES;
-  const lookUp = (wanted: string): string | undefined => {
-    const entry = file.get(wanted);
-    if (!entry) return env[wanted];
-    return entry.literal ? entry.text : fill(entry.text);
+/** The value of a variable. Undefined if it has none, needs a command to be run, or is absurdly long. */
+export type Values = (name: string) => string | undefined;
+
+/** Fills in references, from the file first and then from `env`. Each variable is worked out only once. */
+export function valuesOf(file: EnvFile, env: Env): Values {
+  const known = new Map<string, string | undefined>();
+  let room = LONGEST_VALUE;
+  for (const { text } of file.values()) room += GROWTH * text.length;
+
+  const lookUp = (name: string, depth: number): string | undefined => {
+    if (known.has(name)) return known.get(name);
+    const entry = file.get(name);
+    if (!entry) return env[name];
+    known.set(name, undefined); // what a variable that refers to itself finds
+    const value = entry.text.length > LONGEST_VALUE || depth > DEEPEST_NESTING ? undefined : entry.literal ? entry.text : fill(entry.text, depth);
+    known.set(name, value);
+    return value;
   };
-  const fill = (text: string): string | undefined => {
+  const fill = (text: string, depth: number): string | undefined => {
     let complete = true;
+    let length = text.length;
     const filled = text.replace(/\\\$|\$\(|\$\{([A-Za-z_]\w*)(?::?-([^{}]*))?\}|\$\{|\$([A-Za-z_]\w*)/g, (whole, braced?: string, fallback?: string, bare?: string) => {
       if (whole === '\\$') return '$';
       const wanted = braced ?? bare;
-      const value = wanted !== undefined && left-- > 0 ? lookUp(wanted) || fallback : undefined;
+      const value = wanted !== undefined ? lookUp(wanted, depth + 1) || fallback : undefined;
       // A password may hold a plain $, so $word without a value is kept as it is written.
       if (value === undefined && bare !== undefined && !file.has(bare)) return whole;
-      if (value === undefined) complete = false;
-      return value ?? '';
+      length += value?.length ?? 0;
+      room -= value?.length ?? 0;
+      if (value === undefined || length > LONGEST_VALUE || room < 0) { complete = false; return ''; }
+      return value;
     });
-    return complete && filled.length <= LONGEST_VALUE ? filled : undefined;
+    return complete ? filled : undefined;
   };
-  return lookUp(name);
+  return (name) => lookUp(name, 0);
 }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseEnvFile, valueOf, type Env } from './env-file.ts';
+import { parseEnvFile, valuesOf, type Env } from './env-file.ts';
 
-const value = (text: string, env: Env = {}): string | undefined => valueOf('A', parseEnvFile(text), env);
+const value = (text: string, env: Env = {}): string | undefined => valuesOf(parseEnvFile(text), env)('A');
 
 const cases: [string, string, string | undefined][] = [
   ['plain', 'A=x', 'x'], ['spaces', '  A = x  ', 'x'], ['export', 'export A=x', 'x'], ['Windows line endings', 'B=1\r\nA=x\r\n', 'x'], ['byte order mark', '\uFEFFA=x', 'x'],
@@ -24,6 +24,36 @@ test('the file comes before the environment, which fills gaps', () => {
 
 test('a value that grows too long is given up', () => {
   assert.equal(value(`B=${'x'.repeat(6000)}\nA=$B$B`), undefined);
+  assert.equal(value(`A='${'x'.repeat(10_001)}'`), undefined);
+});
+
+test('the time grows with the size of the file, whatever is in it', { timeout: 10_000 }, () => {
+  const names = Array.from({ length: 12_000 }, (_, i) => `K${i}`);
+  const files: Record<string, string> = {
+    'references to a long value': `B=${'\\$'.repeat(4900)}\n${names.map((n) => `${n}=$B$B$B$B`).join('\n')}`,
+    'references to a plain long value': `B=${'x'.repeat(9000)}\n${names.map((n) => `${n}=$B`).join('\n')}`,
+    'comment signs before an odd line end': `A=${' #'.repeat(100_000)}\u2028`,
+    'a long chain': names.map((n, i) => `${n}=$K${i + 1}`).join('\n'),
+    'open braces': `A=${'${a:-'.repeat(1900)}\n${names.map((n) => `${n}=\${`).join('\n')}`,
+    'quotes never closed': names.map((n, i) => `${n}=${`"'\``[i % 3]}\\`).join('\n'),
+  };
+  for (const [what, text] of Object.entries(files)) {
+    const start = performance.now();
+    const file = parseEnvFile(text);
+    const valueOf = valuesOf(file, {});
+    let length = 0;
+    for (const name of file.keys()) length += valueOf(name)?.length ?? 0;
+    const took = performance.now() - start;
+    assert.ok(took < 1000, `${what}: ${Math.round(took)} ms`);
+    assert.ok(length <= 11 * text.length + 10_000, `${what}: grew to ${length}`);
+  }
+});
+
+test('very deep nesting is given up, sensible nesting is not', () => {
+  const chain = (n: number): string => ['A=$L1', ...Array.from({ length: n }, (_, i) => `L${i + 1}=\${L${i + 2}}`), `L${n + 1}=x`].join('\n');
+  assert.equal(value(chain(5)), 'x');
+  assert.equal(value(chain(50)), undefined);
+  assert.equal(value(chain(50_000)), undefined);
 });
 
 test('a file that multiplies itself is given up quickly', () => {

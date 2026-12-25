@@ -1,9 +1,10 @@
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import type { Database } from '../../core/result.ts';
 import type { Env } from './env-file.ts';
+import { isOutside } from './files.ts';
 
 /** `label` is what a person sees: never a password, never a character that can steer a terminal. */
 export type Read = { readonly database: Database; readonly label: string } | { readonly refused: string };
@@ -33,7 +34,7 @@ export function readAddress(text: string, where: string, folder: string, env: En
   if (sqlite) return sqliteFile(sqlite[1]!, where, folder);
   const parts = uriParts(address) ?? keywordParts(address);
   if (parts) return postgres(parts, where, env, localhost);
-  if (!address.includes('://') && isFile(path.resolve(folder, address))) return sqliteFile(address, where, folder);
+  if (!address.includes('://') && !isNetworkPath(address) && realFile(path.resolve(folder, address)).length > 0) return sqliteFile(address, where, folder);
   return malformed(where);
 }
 
@@ -125,21 +126,26 @@ function postgres({ settings, hosts: named }: Parts, where: string, env: Env, lo
       kind: 'postgres', hosts: host.toLowerCase() === 'localhost' ? localhost : [host], port, user, database, password: () => password,
       ssl: !socket && wantsEncryption(settings, env) ? { rejectUnauthorized: false } : false,
     },
-    label: `${printable(database)} on ${printable(place)}, user ${printable(user)}`,
+    label: `${shown(database)} on ${printable(place)}, user ${shown(user)}`,
   };
 }
 
 function refuseHost(host: string, where: string, port: number, database: string): Read | undefined {
-  if (host.startsWith('/') || host.toLowerCase() === 'localhost' || isLoopback(host)) return undefined;
-  const local = `postgres://...@localhost:${port}/${/^\w[\w.-]*$/.test(database) ? database : 'NAME'}`;
+  if (host.toLowerCase() === 'localhost' || isLoopback(host)) return undefined;
+  if (isNetworkPath(host)) {
+    return { refused: `${where} uses a socket path that can lead to another computer, so RowRipple didn't connect. Pass a local address: npx rowripple --db ${EXAMPLE}` };
+  }
+  if (host.startsWith('/')) return undefined;
+  // The command is made to be copied into a shell. Postgres allows names of at most 63 characters.
+  const name = /^\w[\w.-]{0,62}$/.test(database) && shown(database) === database ? database : 'NAME';
   if (/^(?:0\.0\.0\.0|::)$/.test(host)) {
-    return { refused: `${where} uses ${host}, which means every network address of this computer. Use localhost instead: npx rowripple --db ${local}` };
+    return { refused: `${where} uses ${host}, which means every network address of this computer. Use localhost instead: npx rowripple --db postgres://USER:PASSWORD@localhost:${port}/${name}` };
   }
   if (net.isIP(host) === 0 && !HOST_NAME.test(host)) return malformed(where);
   if (net.isIP(host) === 0 && (!host.includes('.') || host.toLowerCase() === 'host.docker.internal')) {
-    return { refused: `${where} uses the host name "${host}", which probably works only inside Docker. If Docker publishes the database's port on this computer, use that port: npx rowripple --db ${local} (put your user and password in place of the dots).` };
+    return { refused: `${where} uses the host name "${shown(host)}", which probably works only inside Docker. From here you need the port that Docker publishes. Run "docker ps" to find it: in 0.0.0.0:5433->${port}/tcp it is 5433. Then run, with your own values for the words in capitals: npx rowripple --db postgres://USER:PASSWORD@localhost:PORT/${name}` };
   }
-  return { refused: `${where} leads to ${host}, which is not this computer. RowRipple only reads local databases, so it didn't connect. Pass a local one: npx rowripple --db ${EXAMPLE}` };
+  return { refused: `${where} leads to ${shown(host)}. RowRipple can't tell that this is your own computer, and it only reads local databases, so it didn't connect. Pass a local one: npx rowripple --db ${EXAMPLE}` };
 }
 
 function wantsEncryption(settings: ReadonlyMap<string, string>, env: Env): boolean {
@@ -157,26 +163,41 @@ function sqliteFile(encoded: string, where: string, folder: string): Read {
   if (name === '' || name === '//' || name.includes(':memory:')) {
     return { refused: `${where} is for a SQLite database in memory, which only the app itself can see. RowRipple needs one that is saved in a file.` };
   }
-  const files = [...new Set(sqlitePlaces(name, folder))].filter(isFile);
+  const files = [...new Set(sqlitePlaces(name, folder).flatMap(realFile))];
   if (files.length > 1) return { refused: `${where} fits two SQLite files. Pass the path of the right one: npx rowripple --db ./path/to/file.db` };
   if (files.length === 0) return { refused: `${where} is for a SQLite file that isn't there. Start the app once so that it creates the file, or pass its path: npx rowripple --db ./path/to/file.db` };
-  const inside = path.relative(folder, files[0]!);
-  return { database: { kind: 'sqlite', file: files[0]! }, label: `SQLite file ${printable(inside.startsWith('..') ? files[0]! : inside)}` };
+  const file = files[0]!;
+  return { database: { kind: 'sqlite', file }, label: `SQLite file ${printable(isOutside(folder, file) ? file : path.relative(realpathSync(folder), file))}` };
 }
 
 /** Tools disagree on what a path is relative to, so each documented meaning is tried. */
 function sqlitePlaces(name: string, folder: string): string[] {
   // Prisma up to version 6 starts from the folder of its schema.
-  if (!name.startsWith('//')) return [path.resolve(folder, name), path.resolve(folder, 'prisma', name)];
+  if (!name.startsWith('//')) return isNetworkPath(name) ? [] : [path.resolve(folder, name), path.resolve(folder, 'prisma', name)];
   const rest = name.slice(2);
   // After three slashes SQLAlchemy and Django mean a relative path, Bun and others an absolute one.
-  return rest.startsWith('/') ? [path.resolve(folder, rest.slice(1)), path.resolve(rest.replace(/^\/+/, '/'))] : [path.resolve(folder, rest)];
+  const places = rest.startsWith('/') ? [rest.slice(1), rest.replace(/^\/+/, '/')] : [rest];
+  return places.filter((place) => !isNetworkPath(place)).map((place) => path.resolve(folder, place));
 }
 
-function isFile(file: string): boolean {
-  // On Windows such a path is on another computer, and only looking at it would contact that computer.
-  if (/^[\\/]{2}/.test(file)) return false;
-  try { return statSync(file).isFile(); } catch { return false; }
+/** Where a file really is, so that a link can't hide what will be read. Empty if there is no such file. */
+function realFile(file: string): string[] {
+  try { return statSync(file).isFile() ? [realpathSync(file)] : []; } catch { return []; }
+}
+
+/**
+ * On Windows such a path can be on another computer, and even looking at it would contact that
+ * computer. Judged by the text alone, on every system. No ordinary local path is written this way.
+ */
+export const isNetworkPath = (text: string): boolean => /^[\\/]{2}|^[\\/]\?/.test(text) || (text.startsWith('/') && text.includes('\\'));
+
+const TOKEN_START = /^(?:gh[a-z]_|github_pat_|glpat-|sk[-_]|pk_|rk_|xox|npm_|hf_|AKIA|ASIA|AIza|eyJ)/;
+
+/** A user, host or database name, shortened if it looks like a token or an access key. */
+function shown(text: string): string {
+  // Long random pieces switch between letters and digits often. Names such as shop2024 don't.
+  const random = text.split(/[^a-z0-9]+/i).some((piece) => piece.length >= 16 && (piece.match(/[a-z](?=\d)|\d(?=[a-z])/gi) ?? []).length >= 3);
+  return TOKEN_START.test(text) || random ? `${printable(text.slice(0, 4))}... (shortened)` : printable(text);
 }
 
 /** Control, invisible and direction-changing characters could rewrite what a person reads and agrees to. */
