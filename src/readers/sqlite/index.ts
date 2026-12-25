@@ -1,10 +1,9 @@
-import { statSync, realpathSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tableId, type Link, type NotChecked, type NotCheckedCode, type Reader, type Reading, type ReadOptions, type SqliteDatabase, type TableRef, type TableRows } from '../../core/result.ts';
-import { readCatalog, readLinks, readSource, refTo, type Catalog } from './catalog.ts';
-import { BUSY, CANNOT_OPEN, DISK, errorCode, NOT_A_DATABASE, PROTOCOL, READ_ONLY, sqlite, type DatabaseSync } from './driver.ts';
-import { isAbandoned, open, sideFiles, untilSettled, version, wayFor, type Way } from './file.ts';
-import { Obstacle, readRows, Room } from './rows.ts';
+import { APP, readCatalog, readLinks, readSource, refTo, type Catalog, type Source } from './catalog.ts';
+import { BUSY, CANNOT_OPEN, DISK, errorCode, NO_MEMORY, NOT_A_DATABASE, PROTOCOL, READ_ONLY, sqlite, type DatabaseSync } from './driver.ts';
+import { activity, attach, isAbandoned, locate, sideFiles, untilSettled, version, wayFor, type Way } from './file.ts';
+import { checkSize, copy, Obstacle, readRows, Room } from './rows.ts';
 
 const MEMORY_LIMIT = 500_000_000;
 /** Milliseconds. */
@@ -25,10 +24,14 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
   sqlite();
   let known: Known | undefined;
   let closed = false;
+  const measured = new Set<string>();
   let lastWal = version(`${locate(database.file)}-wal`);
 
-  /** Runs `work` in one consistent view of the file, and returns notes about side files. */
-  async function inOneView<T>(work: (db: DatabaseSync) => T): Promise<{ value: T; notes: string[] }> {
+  /**
+   * Runs `work` in one consistent view of the file. Then lets go of the file and gives what `work` copied
+   * to `finish`, with notes about side files.
+   */
+  async function inOneView<T, R>(work: (db: DatabaseSync) => T, finish: (value: T, db: DatabaseSync, notes: string[]) => R): Promise<R> {
     const end = Date.now() + LOCK_LIMIT;
     const created = new Map<string, bigint>();
     for (let attempt = 1; ;) {
@@ -38,9 +41,9 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
       if (way === 'still') await untilSettled(file);
       const before = version(file);
       const filesBefore = sideFiles(file);
-      let value: T | undefined;
+      let look: { value: T; db: DatabaseSync } | undefined;
       let failure: unknown;
-      try { value = lookOnce(file, way, work); } catch (e) { failure = e; }
+      try { look = lookOnce(file, way, work); } catch (e) { failure = e; }
       if (way !== 'still') for (const [name, id] of sideFiles(file)) if (filesBefore.get(name) !== id) created.set(name, id);
 
       const code = errorCode(failure);
@@ -50,8 +53,8 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
         continue;
       }
       // The app opened or closed the file at this very moment, so the way chosen no longer fits.
-      if ((way === 'still' && version(file) !== before) || (way === 'joined' && (code === CANNOT_OPEN || code === READ_ONLY))) { attempt++; continue; }
-      if (failure) throw explain(failure);
+      if ((way === 'still' && version(file) !== before) || (way === 'joined' && (code === CANNOT_OPEN || code === READ_ONLY))) { look?.db.close(); attempt++; continue; }
+      if (!look) throw explain(failure);
 
       const notes: string[] = [];
       const wal = version(`${file}-wal`);
@@ -62,12 +65,12 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
       const now = sideFiles(file);
       const left = [...created].filter(([name, id]) => now.get(name) === id).map(([name]) => name);
       if (left.length > 0) notes.push(`${left.join(' and ')} appeared beside the database during the reading and may come from it. Nothing is lost: SQLite tidies up when the app next opens and closes the database.`);
-      return { value: value as T, notes };
+      try { return finish(look.value, look.db, notes); } finally { look.db.close(); }
     }
   }
 
   try {
-    known = (await inOneView(readKnown)).value.known;
+    known = await inOneView(readKnown, (found) => found.known);
   } catch (e) {
     // A file that is only busy can be read later.
     if (!(e instanceof FileObstacle)) throw e;
@@ -77,14 +80,19 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
   return {
     async read(options = {}) {
       try {
-        const { value, notes } = await inOneView((db) => readAll(db, options, new Room(memoryLimit)));
-        known = value.known;
-        return { ...value.reading, notes: [...value.reading.notes, ...notes] };
+        return await inOneView((db) => copyAll(db, options, new Room(memoryLimit), measured), (copied, db, notes) => {
+          known = copied.known;
+          return convert(copied, db, new Room(memoryLimit), notes);
+        });
       } catch (e) {
         if (!(e instanceof FileObstacle)) throw e;
         if (!known) throw sentence(e);
         return nothingRead(known, e, options);
       }
+    },
+    async openSignal() {
+      // Looks at names only, so there is nothing to keep open.
+      return { look: async () => activity(locate(database.file)), close: async () => {} };
     },
     async close() { closed = true; },
   };
@@ -92,23 +100,20 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
 
 const sentence = (e: FileObstacle): Error => new Error(`The database file ${e.message}, so nothing could be read.`, { cause: e.cause });
 
-/** The real place of the file: SQLite puts the side files there, not beside a link to it. */
-function locate(file: string): string {
-  let real: string;
-  try { real = realpathSync(file); } catch { throw new Error(`There is no database file at ${file}. Check the path, or start the app so that it creates the file.`); }
-  if (!statSync(real).isFile()) throw new Error(`${file} is not a file. Give the path of the SQLite file itself.`);
-  return real;
-}
-
-function lookOnce<T>(file: string, way: Way, work: (db: DatabaseSync) => T): T {
-  const db = open(file, way);
+function lookOnce<T>(file: string, way: Way, work: (db: DatabaseSync) => T): { value: T; db: DatabaseSync } {
+  const db = attach(file, way);
   try {
     db.exec('BEGIN');
-    return work(db);
-  } finally { db.close(); }
+    const value = work(db);
+    db.exec(`COMMIT; DETACH ${APP}`);
+    return { value, db };
+  } catch (e) {
+    db.close();
+    throw e;
+  }
 }
 
-const CONCERNS_FILE = new Set([BUSY, READ_ONLY, DISK, CANNOT_OPEN, PROTOCOL, NOT_A_DATABASE]);
+const CONCERNS_FILE = new Set([BUSY, READ_ONLY, DISK, CANNOT_OPEN, PROTOCOL, NOT_A_DATABASE, NO_MEMORY]);
 
 function explain(e: unknown): unknown {
   switch (errorCode(e)) {
@@ -122,9 +127,9 @@ function explain(e: unknown): unknown {
 
 function readKnown(db: DatabaseSync): { catalog: Catalog; known: Known; notes: string[] } {
   const catalog = readCatalog(db);
-  const { names, notChecked, storage, views } = catalog;
-  const tables = [...names.map(refTo), ...notChecked.map((n) => n.table), ...[...storage.values()].flat().map(refTo)];
-  const { links, notes } = readLinks(db, [...tables, ...views].map((t) => t.name));
+  const { notChecked, storage, views } = catalog;
+  const tables = [...[...catalog.tables.keys()].map(refTo), ...notChecked.map((n) => n.table), ...[...storage.values()].flat().map(refTo)];
+  const { links, notes } = readLinks(db, tables.map((t) => t.name));
   return { catalog, known: { tables, views, links }, notes };
 }
 
@@ -139,35 +144,68 @@ function nothingRead({ tables, views, links }: Known, e: FileObstacle, { muted =
   };
 }
 
-function readAll(db: DatabaseSync, { muted = [] }: ReadOptions, room: Room): { reading: Reading; known: Known } {
+interface Copied {
+  readonly at: number;
+  readonly known: Known;
+  readonly notes: readonly string[];
+  readonly catalog: Catalog;
+  readonly copies: readonly { readonly source: Source; readonly name: string }[];
+  readonly skipped: Map<string, NotChecked>;
+  readonly skip: (name: string, why: Pick<NotChecked, 'code' | 'reason'>) => void;
+}
+
+/** Bytes. A smaller file can't hold a table too large for memory, unless it was made to deceive. */
+const LARGE_FILE = 100_000_000;
+
+/** Holds the file, so it does only what needs the file. `measured` has the tables whose size was found to be harmless. */
+function copyAll(db: DatabaseSync, { muted = [] }: ReadOptions, room: Room, measured: Set<string>): Copied {
   // The first query fixes the moment that all the others see.
-  db.prepare('SELECT 1 FROM main.sqlite_schema').get();
+  db.prepare(`SELECT 1 FROM ${APP}.sqlite_schema`).get();
   const at = Date.now();
   const { catalog, known, notes } = readKnown(db);
   const mutedIds = new Set(muted.map(tableId));
-  const isMuted = (name: string): boolean => mutedIds.has(tableId(refTo(name)));
-  const notChecked = new Map<string, NotChecked>();
-  const skip = (name: string, why: Pick<NotChecked, 'code' | 'reason'>): void => { notChecked.set(name, { table: refTo(name), ...(isMuted(name) ? MUTED : why) }); };
+  const skipped = new Map<string, NotChecked>();
+  const skip: Copied['skip'] = (name, { code, reason }) => { skipped.set(name, { table: refTo(name), ...(mutedIds.has(tableId(refTo(name))) ? MUTED : { code, reason }) }); };
   for (const n of catalog.notChecked) skip(n.table.name, n);
 
-  const tables: TableRows[] = [];
-  for (const name of catalog.names) {
-    if (isMuted(name)) { skip(name, MUTED); continue; }
+  const pragma = (name: string): number => Number(Object.values(db.prepare(`PRAGMA ${APP}.${name}`).get()!)[0]);
+  const isLarge = pragma('page_count') * pragma('page_size') > LARGE_FILE;
+  const copies: { source: Source; name: string }[] = [];
+  for (const [table, sql] of catalog.tables) {
+    if (mutedIds.has(tableId(refTo(table)))) { skip(table, MUTED); continue; }
     try {
-      const { table, columns, key } = readSource(db, name);
-      tables.push({ table, columns: columns.map((c) => c.name), key, rows: readRows(db, name, columns, room) });
+      const source = readSource(db, table, sql);
+      if (isLarge || !measured.has(sql)) checkSize(db, source, room);
+      measured.add(sql);
+      const name = `t${copies.length}`;
+      copy(db, source, name);
+      copies.push({ source, name });
     } catch (e) {
       if (CONCERNS_FILE.has(errorCode(e) ?? 0)) throw e;
-      skip(name, e instanceof Obstacle ? { code: e.code, reason: e.message } : { code: 'failed', reason: whyFailed(e) });
+      skip(table, whyNot(e));
     }
   }
+  return { at, known, notes, catalog, copies, skipped, skip };
+}
 
+function convert({ at, known, notes: found, catalog, copies, skipped, skip }: Copied, db: DatabaseSync, room: Room, fileNotes: readonly string[]): Reading {
+  const notes = [...found];
+  const tables: TableRows[] = [];
+  for (const { source: { table, columns, key, leftOut }, name } of copies) {
+    try {
+      tables.push({ table, columns: columns.map((c) => c.name), types: columns.map((c) => c.type), key, rows: readRows(db, name, columns, room) });
+      if (leftOut.length > 0) notes.push(`${table.name} has computed columns that are not shown, because working them out could take very long: ${leftOut.join(', ')}. They follow from the other columns, so no change is missed.`);
+    } catch (e) { skip(table.name, whyNot(e)); }
+    db.exec(`DROP TABLE main.${name}`);
+  }
   for (const [owner, parts] of catalog.storage) {
-    if (notChecked.has(owner)) for (const part of parts) skip(part, { code: 'unsupported', reason: `it belongs to ${owner}, which is not checked` });
+    if (skipped.has(owner)) for (const part of parts) skip(part, { code: 'unsupported', reason: `it belongs to ${owner}, which is not checked` });
     else notes.push(`${parts.join(', ')} belong to ${owner}, which is checked. They are its internal storage and are not listed.`);
   }
-  return { reading: { database: 'sqlite', at, tables, notChecked: [...notChecked.values()], links: known.links, views: known.views, notes }, known };
+  return { database: 'sqlite', at, tables, notChecked: [...skipped.values()], links: known.links, views: known.views, notes: [...notes, ...fileNotes] };
 }
+
+const whyNot = (e: unknown): Pick<NotChecked, 'code' | 'reason'> => (e instanceof Obstacle ? { code: e.code, reason: e.message } : { code: 'failed', reason: whyFailed(e) });
 
 /** SQLite's message can quote a value, so only the kind that names a missing part is repeated. */
 function whyFailed(e: unknown): string {

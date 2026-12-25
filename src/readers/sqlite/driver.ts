@@ -32,6 +32,7 @@ export function errorCode(e: unknown): number | undefined {
 }
 
 export const BUSY = 5;
+export const NO_MEMORY = 7;
 export const READ_ONLY = 8;
 export const DISK = 10;
 export const CANNOT_OPEN = 14;
