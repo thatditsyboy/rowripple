@@ -46,7 +46,7 @@ export const compare: Compare = (before, after) => {
 function mayHoldOldRows(left: ReadonlyMap<string, TableRows>, right: ReadonlyMap<string, TableRows>): Set<string> {
   const shape = (t: TableRows): string => JSON.stringify(t.columns.toSorted());
   const vanished = new Set([...left].filter(([id]) => !right.has(id)).map(([, t]) => shape(t)));
-  return new Set([...right].filter(([id, t]) => !left.has(id) || vanished.has(shape(t))).map(([id]) => id));
+  return new Set([...right].filter(([id, t]) => !left.has(id) || vanished.has(shape(t)) || !t.columns.some((c) => left.get(id)!.columns.includes(c))).map(([id]) => id));
 }
 
 const byId = <T extends { readonly table: TableRef }>(items: readonly T[]): Map<string, T> => new Map(items.map((i) => [tableId(i.table), i]));
@@ -71,6 +71,13 @@ function compareTable(b: TableRows, a: TableRows, changes: Change[], notes: stri
   const table = a.table;
   const name = tableName(table);
   const shared = a.columns.filter((c) => b.columns.includes(c));
+  // Without a common column all rows would look alike and cancel out by their number.
+  if (shared.length === 0 && a.columns.length + b.columns.length > 0) {
+    notes.push(`${name} has no column in common with the table of that name in the first reading. All its old rows are listed as removed and all its new rows as added.`);
+    compareTable(b, { ...b, rows: [] }, changes, []);
+    compareTable({ ...a, rows: [] }, a, changes, []);
+    return;
+  }
   const gone = b.columns.filter((c) => !shared.includes(c));
   const extra = a.columns.filter((c) => !shared.includes(c));
   if (gone.length > 0 || extra.length > 0) {

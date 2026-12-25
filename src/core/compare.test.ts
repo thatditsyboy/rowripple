@@ -157,3 +157,16 @@ test('the result says when the same row was added twice', () => {
   assert.deepEqual(found.map((f) => [f.rule, f.table.name, f.changes]), [['same-row-added-twice', 'emails', [0, 1]]]);
   assert.deepEqual(compare(emails([]), emails([['1', '42', 'confirmed'], ['2', '43', 'confirmed']])).findings, []);
 });
+
+test('a table replaced by one with other columns never looks unchanged', () => {
+  const old = table('emails', 'id body', 'id', [['1', 'x'], ['2', 'y']]);
+  const now = table('emails', 'order_id template', '', [['42', 'confirmed'], ['42', 'confirmed']]);
+  const r = compare(reading([old]), reading([now]));
+  assert.deepEqual(r.changes.map((c) => [c.kind, c.key, c.after ?? c.before]), [
+    ['removed', { id: '1' }, { id: '1', body: 'x' }], ['removed', { id: '2' }, { id: '2', body: 'y' }],
+    ['added', null, { order_id: '42', template: 'confirmed' }], ['added', null, { order_id: '42', template: 'confirmed' }],
+  ]);
+  assert.match(r.notes.join(), /no column in common/);
+  assert.deepEqual(r.findings, [], 'old rows of the new table may have existed before');
+  assert.deepEqual(problems(r, [t('emails')]), []);
+});
