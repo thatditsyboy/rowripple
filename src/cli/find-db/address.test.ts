@@ -158,7 +158,7 @@ test('SQLite files', (t) => {
   refused(at('file:two.db'), /fits two/);
   refused(at('file:hunter2.db'), /isn't there/);
   for (const address of ['hunter2.db', './hunter2', '/no/hunter2.sqlite3']) refused(at(address), /isn't there/);
-  refused(at('sqlite:///prisma'), /isn't there/);
+  refused(at('sqlite:///prisma'), /is not a file, such as a folder/);
   refused(at('file://server/share/hunter2.db'), /isn't there/);
   for (const address of ['sqlite://', 'sqlite://:memory:', 'sqlite::memory:']) refused(at(address), /in memory/);
 });

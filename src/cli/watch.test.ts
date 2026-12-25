@@ -82,5 +82,5 @@ test('a SQLite file: the changed row shows by itself, and nothing stays beside t
 
 test('a database that is not there gives one plain sentence', async () => {
   const { code, out, err } = await start('postgres://u:Hunter2@127.0.0.1:1/x').ended;
-  assert.deepEqual([code, out, err], [1, '', 'No database answers at 127.0.0.1:1. Start it, or check the address.\n']);
+  assert.deepEqual([code, out, err], [1, '', 'No database answers at 127.0.0.1:1. Start it (with Docker: "docker compose up"), or correct the port in the address.\n']);
 });

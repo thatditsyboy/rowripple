@@ -5,7 +5,8 @@
 export function sentenceFor(e: unknown): string {
   const { code, syscall } = (e ?? {}) as { code?: unknown; syscall?: unknown };
   const isOurs = e instanceof Error && e.name === 'Error' && code === undefined;
-  if (isOurs) return e.message;
+  // A table's name can hold characters that steer a terminal.
+  if (isOurs) return e.message.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '?');
   const known = typeof code === 'string' && /^\w{1,40}$/.test(code) ? code : undefined;
   if (syscall === 'listen') return `RowRipple could not open its page on this computer (${known ?? 'unknown error'}). A firewall or a sandbox may forbid it. Allow programs to listen on 127.0.0.1, then try again.`;
   if (syscall === 'mkdtemp' && known !== 'ENOSPC') return `RowRipple could not write to the temporary folder of this computer (${known ?? 'unknown error'}). Check that the folder in TMPDIR exists and that you may write there.`;
