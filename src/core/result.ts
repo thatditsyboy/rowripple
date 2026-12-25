@@ -142,6 +142,29 @@ export function problems(result: Result, known: readonly TableRef[]): string[] {
   return found;
 }
 
+/**
+ * A database on this computer, fully worked out. A reader connects to exactly this and must not
+ * fill anything in from the environment, a service file or the original text.
+ */
+export type Database = PostgresDatabase | SqliteDatabase;
+export interface PostgresDatabase {
+  readonly kind: 'postgres';
+  /** Loopback IP addresses to try in this order, or one absolute path of a socket folder. Never a name. */
+  readonly hosts: readonly string[];
+  readonly port: number;
+  readonly user: string;
+  readonly database: string;
+  /** A function, so that printing or saving this object can't show it. */
+  readonly password: () => string | undefined;
+  /** The certificate isn't checked: the connection never leaves this computer. */
+  readonly ssl: false | { readonly rejectUnauthorized: false };
+}
+export interface SqliteDatabase {
+  readonly kind: 'sqlite';
+  /** Absolute path. Not a URI. */
+  readonly file: string;
+}
+
 export interface ReadOptions {
   /** Tables the user muted. They are not read, and are named as not checked. */
   readonly muted?: readonly TableRef[];
@@ -150,8 +173,8 @@ export interface ReadOptions {
 }
 
 /**
- * What every database reader offers. `readers/postgres/index.ts` exports `openPostgres(address)` and
- * `readers/sqlite/index.ts` exports `openSqlite(file)`; both return a promise of a Reader.
+ * What every database reader offers. `readers/postgres/index.ts` exports `openPostgres(database)` and
+ * `readers/sqlite/index.ts` exports `openSqlite(database)`; both return a promise of a Reader.
  *
  * - A reader never writes, and holds no transaction or lock between two reads.
  * - One read is one consistent view of the database.
