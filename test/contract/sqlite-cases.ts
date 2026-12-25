@@ -35,6 +35,9 @@ const VALUES: Sample[] = [
   ['text', "x'00ff'", "'X''00FF'''"],
   ['real', '9e999', "'Inf'"],
   ['real', '9e999', "'Infinity'"],
+  // INT anywhere in a type makes it a number type for SQLite, whatever else it says.
+  ['charint', '9e999', "'Inf'"],
+  ['charint', '9e999', "'Infinity'"],
   ['datetime', "'2026-01-02 03:04:05'", "'2026-01-02 03:04:06'", ['2026-01-02 03:04:05', '2026-01-02 03:04:06']],
 ];
 
@@ -63,6 +66,18 @@ export const sqliteCases: SqliteCase[] = [
         assert.notEqual(got[0], got[1], `the change from ${from} to ${to} (${type}) can't be seen`);
         if (text) assert.deepEqual(got, text);
       }
+    },
+  },
+  {
+    // Apart from the case above, because one odd value in a table can make a reader take care with all of them.
+    name: 'text that is not valid text: its smallest change is seen',
+    async run(t) {
+      await t.db.run("CREATE TABLE raw (id integer PRIMARY KEY, v text); INSERT INTO raw VALUES (1, CAST(x'61ff' AS text)); CREATE TABLE zero (id integer PRIMARY KEY, v text); INSERT INTO zero VALUES (1, 'a' || char(0) || 'b')");
+      const reader = await t.open();
+      const before = await look(t.db, reader);
+      await t.db.run("UPDATE raw SET v = CAST(x'61fe' AS text); UPDATE zero SET v = 'a' || char(0) || 'c'");
+      const after = await look(t.db, reader);
+      for (const table of ['raw', 'zero']) assert.notDeepEqual(rowsOf(t.db, before, table), rowsOf(t.db, after, table), `the change in ${table} can't be seen`);
     },
   },
   {

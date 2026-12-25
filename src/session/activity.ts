@@ -6,7 +6,8 @@ export interface Listener { moved(): void; lost(): void; found(): void }
  * Looks at the signal until `stop` and reconnects whenever it is lost. Resolves after the first attempt to
  * connect, so that a reading taken after that can't miss a later save.
  */
-export function followSignal(open: () => Promise<ActivitySignal>, listener: Listener, timing: { readonly look: number; readonly retry: number }, sleep: (ms: number) => Promise<void>, stop: AbortSignal): Promise<void> {
+export function followSignal(open: () => Promise<ActivitySignal>, listener: Listener, timing: { readonly look: number; readonly idleAfter: number; readonly idleLook: number; readonly retry: number }, sleep: (ms: number) => Promise<void>, stop: AbortSignal): Promise<void> {
+  let lastMove = performance.now();
   return new Promise((attempted) => {
     const follow = async (): Promise<void> => {
       for (let isFirst = true; !stop.aborted; isFirst = false) {
@@ -18,9 +19,10 @@ export function followSignal(open: () => Promise<ActivitySignal>, listener: List
           if (!isFirst) { listener.found(); listener.moved(); }
           attempted();
           for (;;) {
-            await sleep(timing.look);
+            // Every look is a line in the server's log if it keeps one, so look less often when nothing happens.
+            await sleep(performance.now() - lastMove < timing.idleAfter ? timing.look : timing.idleLook);
             const now = await signal.look();
-            if (now !== last) { last = now; listener.moved(); }
+            if (now !== last) { last = now; lastMove = performance.now(); listener.moved(); }
           }
         } catch { if (!stop.aborted) listener.lost(); } finally { await signal?.close().catch(() => {}); }
         attempted();

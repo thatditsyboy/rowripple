@@ -273,9 +273,11 @@ test('the largest allowed files are searched in under a second', { timeout: 20_0
   for (const [what, line] of Object.entries(kinds)) {
     const text = fill(line);
     const folder = folderWith(t, Object.fromEntries(['.env', '.env.local', 'apps/a/.env', 'apps/b/.env', 'apps/c/.env'].map((name) => [name, text])));
-    const start = performance.now();
+    // Time of this process alone: a busy computer must not fail the test.
+    const start = process.cpuUsage();
     decide(search(folder, {}), true);
-    const took = performance.now() - start;
+    const { user, system } = process.cpuUsage(start);
+    const took = (user + system) / 1000;
     assert.ok(took < 1000, `${what}: ${Math.round(took)} ms`);
   }
 });

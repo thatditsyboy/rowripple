@@ -1,6 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { tableId, type NotChecked, type Reader, type Reading, type TableRef } from '../core/result.ts';
-import { followAction, trusted, type Action } from './action.ts';
+import { ActionLog, trusted, type Action } from './action.ts';
 import { followSignal } from './activity.ts';
 
 export type { Action } from './action.ts';
@@ -8,8 +8,11 @@ export type { Action } from './action.ts';
 /** All in milliseconds. */
 export const TIMING = {
   look: 100,
+  /** After this long without activity, look only this often. */
+  idleAfter: 60_000,
+  idleLook: 1000,
   retry: 1000,
-  /** How long to watch before the user may click, to learn which tables change by themselves. */
+  /** How long to watch before the user may click, in two halves, to learn which tables change by themselves. */
   quietWatch: 3000,
   /** Read once this long has passed without activity... */
   quiet: 1000,
@@ -21,6 +24,8 @@ export const TIMING = {
 };
 /** After a reading, rest for this many times as long as it took. Activity elsewhere never stops on some servers. */
 const REST = 4;
+/** Without a signal: stop reading by itself after this many slow readings in a row. One can just be bad luck. */
+const MOST_SLOW = 3;
 
 export interface SessionState {
   readonly phase: 'getting-ready' | 'ready';
@@ -29,12 +34,14 @@ export interface SessionState {
   readonly reading: boolean;
   /** Of the starting point. Null until the first reading. */
   readonly start: { readonly at: number; readonly tables: number; readonly notChecked: readonly NotChecked[] } | null;
-  /** Null until a reading was compared with the starting point. */
+  /** Null until a reading was compared with the starting point, and after a result that could not be trusted: see `error`. */
   readonly action: Action | null;
   /** The finished action before this one, as its closing reading saw it. */
   readonly previous: Action | null;
+  /** Why the finished action has no result to show in `previous`, as one plain sentence. */
+  readonly previousError?: string | null;
   readonly muted: readonly TableRef[];
-  /** Why the last reading failed, as one plain sentence. */
+  /** Why the last reading failed or gave no result, as one plain sentence. */
   readonly error: string | null;
 }
 
@@ -48,6 +55,8 @@ export interface Session {
   startNext(): Promise<void>;
   /** Stops or resumes checking a table. Returns false if there is no such table. */
   mute(table: string, on: boolean): Promise<boolean>;
+  /** Never puts a table in the background again. Returns false if there is no such table. */
+  treatAsNormal(table: string): Promise<boolean>;
   /** Stops watching. The reader stays open: whoever opened it closes it. */
   close(): void;
 }
@@ -68,9 +77,13 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
   let firstMove: number | null = null;
   let lastMove = 0;
   let restUntil = 0;
-  const noisy = new Set<string>();
+  let slowReadings = 0;
+  /** Tables that changed in both halves of the quiet watch. One early click rarely does that. */
+  const restless = new Set<string>();
+  /** Those of them that count as background in the action under way. */
+  let background: ReadonlySet<string> = new Set();
   let starting: Reading;
-  let update: ReturnType<typeof followAction>;
+  let log: ActionLog;
 
   const read = async (): Promise<Reading> => {
     const pending = firstMove;
@@ -89,17 +102,35 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
     } finally {
       const took = performance.now() - began;
       restUntil = performance.now() + took * REST;
-      if (!reader.openSignal) set({ watching: took <= timing.quickReading ? 'timer' : 'off' });
+      slowReadings = took <= timing.quickReading ? 0 : slowReadings + 1;
+      if (!reader.openSignal) set({ watching: slowReadings < MOST_SLOW ? 'timer' : 'off' });
     }
   };
   const begin = (start: Reading): void => {
     starting = start;
-    update = followAction(start, noisy);
+    log = new ActionLog(start, (table) => background.has(table));
     set({ start: { at: start.at, tables: start.tables.length, notChecked: start.notChecked }, action: null });
   };
   const check = async (asked: boolean): Promise<void> => {
     const now = await read();
-    set({ action: explainMuted(update(now, asked), state.muted) });
+    set({ action: add(now, asked) });
+  };
+  /** A result that can't be trusted is not shown, and neither is the one before it: it is out of date. */
+  const add = (now: Reading, asked: boolean): Action | null => {
+    try { return explainMuted(log.add(now, asked), state.muted); } catch (e) {
+      set({ error: (e as Error).message });
+      return null;
+    }
+  };
+  /** One half of the quiet watch. Returns the reading at its end and the tables that changed in it. */
+  const quietHalf = async (from: Reading): Promise<{ end: Reading; changed: Set<string> }> => {
+    // One look more than half: a save in the last moment must be noticed before the half ends.
+    await sleep(timing.quietWatch / 2 + timing.look);
+    if (firstMove === null && state.watching === 'signal') return { end: from, changed: new Set() };
+    const end = await read();
+    let changed = new Set<string>();
+    try { changed = new Set(trusted(from, end).changes.map((c) => tableId(c.table))); } catch { /* the first result will say so */ }
+    return { end, changed };
   };
 
   const getReady = async (): Promise<void> => {
@@ -110,14 +141,11 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
         found: () => set({ watching: 'signal' }),
       }, timing, sleep, stop.signal);
     }
-    let start = await read();
-    await sleep(timing.quietWatch);
-    if (firstMove !== null || state.watching !== 'signal') {
-      const second = await read();
-      for (const { table } of trusted(start, second).changes) noisy.add(tableId(table));
-      start = second;
-    }
-    begin(start);
+    const first = await quietHalf(await read());
+    const second = await quietHalf(first.end);
+    for (const table of first.changed) if (second.changed.has(table)) restless.add(table);
+    background = new Set(restless);
+    begin(second.end);
     set({ phase: 'ready' });
   };
 
@@ -131,7 +159,8 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
     for (;;) {
       await sleep(timing.look / 2);
       // A failed reading is already in the state. The pause keeps a lasting fault from filling the server's log.
-      if (isDue()) await inTurn(() => check(false)).catch(() => sleep(timing.retry));
+      // Asked twice: while it waited for its turn, another reading may have done its work.
+      if (isDue()) await inTurn(async () => { if (isDue()) await check(false); }).catch(() => sleep(timing.retry));
     }
   };
 
@@ -146,6 +175,11 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
   // Ends when the session is closed, or if getting ready failed, which the owner sees through `ready`.
   ready.then(keepReading).catch(() => {});
 
+  const find = (id: string): TableRef | undefined => {
+    const result = state.action?.result;
+    return [...starting.tables, ...starting.notChecked, ...(result?.checked ?? []), ...(result?.notChecked ?? [])].map((x) => x.table).find((table) => tableId(table) === id);
+  };
+
   return {
     ready,
     state: () => state,
@@ -154,17 +188,31 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
     startNext: () => inTurn(async () => {
       // One reading closes this action and opens the next, so no change can fall in between.
       const closing = await read();
-      set({ previous: explainMuted(update(closing, true), state.muted) });
+      const previous = add(closing, true);
+      // From here on, an error of the closing result is about the finished action, not about the new one.
+      set({ previous, previousError: previous === null ? state.error : null, error: null });
+      // Judged again for each action, so that a table which got here by accident can't stay hidden.
+      background = new Set([...restless].filter((table) => log.keptChanging(table)));
       begin(closing);
     }),
     mute: (id, on) => inTurn(async () => {
-      const result = state.action?.result;
-      const known = [...starting.tables, ...starting.notChecked, ...(result?.checked ?? []), ...(result?.notChecked ?? [])];
-      const found = known.find(({ table }) => tableId(table) === id);
+      const found = find(id);
       if (!found) return false;
       const others = state.muted.filter((t) => tableId(t) !== id);
-      set({ muted: on ? [...others, found.table] : others });
+      set({ muted: on ? [...others, found] : others });
       await check(false);
+      return true;
+    }),
+    treatAsNormal: (id) => inTurn(async () => {
+      if (!find(id)) return false;
+      restless.delete(id);
+      background = new Set([...background].filter((table) => table !== id));
+      const action = log.again();
+      const { previous } = state;
+      set({
+        action: action && state.action && explainMuted(action, state.muted),
+        previous: previous && { ...previous, background: previous.background.map((b, i) => b && tableId(previous.result.changes[i]!.table) !== id) },
+      });
       return true;
     }),
     close() { stop.abort(); listeners.clear(); },

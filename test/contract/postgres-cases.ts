@@ -161,6 +161,14 @@ export const postgresCases: PgCase[] = [
     },
   },
   {
+    name: 'a column that is only stored beside the key is not part of the key',
+    async run(t) {
+      await t.db.run("CREATE TABLE goods (id integer, label text, PRIMARY KEY (id) INCLUDE (label)); INSERT INTO goods VALUES (1, 'a')");
+      const { after } = await observe(t, "UPDATE goods SET label = 'b'", [changed('goods', { id: '1', label: 'a' }, { id: '1', label: 'b' })]);
+      assert.deepEqual(find(t.db, after, 'goods')?.key, ['id']);
+    },
+  },
+  {
     name: 'generated columns are read',
     async run(t) {
       await t.db.run('CREATE TABLE lines (id integer PRIMARY KEY, n integer, twice integer GENERATED ALWAYS AS (n * 2) STORED); INSERT INTO lines VALUES (1, 2)');

@@ -1,9 +1,11 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Session } from '../session/index.ts';
-import { pageData, type AppLink, type PageData } from './data.ts';
+import { prepareSave } from '../privacy/index.ts';
+import type { Session, SessionState } from '../session/index.ts';
+import { count, pageData, type AppLink, type PageData } from './data.ts';
 import { CONTENT_POLICY, pageHtml, partsOf, type Parts } from './html.ts';
+import { saveScreens, type Answer } from './save/index.ts';
 
 export interface Page {
   readonly address: string;
@@ -23,6 +25,8 @@ const HEADERS = {
 };
 
 const LARGEST_FORM = 10_000;
+/** Room for a few thousand ticked columns. */
+const LARGEST_CHOICE = 100_000;
 
 /** Shows a session on a page that only this computer can open, and only with the secret in its address. */
 export async function startPage(session: Session): Promise<Page> {
@@ -33,7 +37,11 @@ export async function startPage(session: Session): Promise<Page> {
   const steps = new Map<string | undefined, (table: string) => Promise<unknown>>([
     ['check', session.checkNow], ['next', session.startNext],
     ['mute', (table) => session.mute(table, true)], ['unmute', (table) => session.mute(table, false)],
+    ['normal', session.treatAsNormal],
   ]);
+
+  const saving = saveScreens();
+  const saves = new Map([['save', saving.update], ['file', saving.file]]);
 
   const answer = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const send = (status: number, body: string, extra: http.OutgoingHttpHeaders = {}): void => {
@@ -44,12 +52,20 @@ export async function startPage(session: Session): Promise<Page> {
     if (!sameText(given, secret) || place === undefined || rest.length > 0) return send(404, 'Not found. Open the address that RowRipple printed.\n');
     if (req.method === 'GET' && place === '') return send(200, pageHtml(current()), { 'content-type': 'text/html; charset=utf-8' });
     if (req.method === 'GET' && place === 'events') return stream(session, current, res);
+    const reply = ({ status, headers, body }: Answer): void => send(status, body, headers);
+    if (req.method === 'GET' && place === 'save') {
+      const { action } = session.state();
+      return action === null ? send(303, '', { location: './' }) : reply(saving.open(prepareSave(action.result), remarkOn(action)));
+    }
+    if (req.method === 'GET' && place.startsWith('preview-')) return reply(saving.preview(place.slice('preview-'.length)));
     const step = req.method === 'POST' ? steps.get(place) : undefined;
-    if (!step) return send(404, 'Not found.\n');
-    const form = await formOf(req);
+    const save = req.method === 'POST' ? saves.get(place) : undefined;
+    if (!step && !save) return send(404, 'Not found.\n');
+    const form = await formOf(req, save ? LARGEST_CHOICE : LARGEST_FORM);
     if (!form) return send(413, 'Too large.\n');
+    if (save) return reply(save(form));
     // A failure is part of the session's state, so the page shows it.
-    await step(form.get('table') ?? '').catch(() => {});
+    await step!(form.get('table') ?? '').catch(() => {});
     send(303, '', { location: './' });
   };
 
@@ -64,6 +80,12 @@ export async function startPage(session: Session): Promise<Page> {
     },
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
+}
+
+/** The report has no place for this, so the person who saves it is told. */
+function remarkOn({ background }: NonNullable<SessionState['action']>): string | null {
+  const rows = background.filter(Boolean).length;
+  return rows === 0 ? null : `The report also holds ${count(rows, 'row')} from tables that were already changing before your click. To leave them out, go back and stop checking those tables.`;
 }
 
 /** Sends the parts of the page that differ from what this browser already has, whenever the session changes. */
@@ -88,9 +110,9 @@ function stream(session: Session, current: () => PageData, res: http.ServerRespo
   send();
 }
 
-async function formOf(req: http.IncomingMessage): Promise<URLSearchParams | undefined> {
+async function formOf(req: http.IncomingMessage, most: number): Promise<URLSearchParams | undefined> {
   let text = '';
-  for await (const chunk of req) { text += chunk; if (text.length > LARGEST_FORM) return undefined; }
+  for await (const chunk of req) { text += chunk; if (text.length > most) return undefined; }
   return new URLSearchParams(text);
 }
 

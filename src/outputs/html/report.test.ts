@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { shopResult, t } from '../../../test/fixtures/shop.ts';
+import type { Change, Result, Value } from '../../core/result.ts';
+import { prepareSave, type SavedResult } from '../../privacy/index.ts';
+import { REPORT_FILE, reportHtml, tableOrder } from './index.ts';
+
+const file = (result: Result, ...shown: string[]): string => {
+  const draft = prepareSave(result);
+  return reportHtml(draft.preview(draft.columns.filter((c) => shown.includes(`${c.table.name}.${c.column}`))).report);
+};
+const only = (changes: Change[], part: Partial<Result> = {}): Result => ({ ...shopResult, changes, findings: [], links: [], ...part });
+const added = (table: string, after: Record<string, Value>): Change => ({ table: t(table), kind: 'added', key: { id: after['id'] ?? null }, before: null, after });
+const plain = (html: string): string => html.replace(/<style>[^]*?<\/style>|<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+const SECRETS = { name: 'Zoe Quagmire', mail: 'zoe.q@corp.example', amount: '83517.29', born: '1987-03-14', json: '{"token":"sk_live_Zx81"}', id: '77120934', old: 'Wolverhampton', note: 'quoted Grizzlebeck' };
+/** Each secret stands where a real one could: values, keys, what a change replaced, notes, reasons and names that hold data. */
+const planted: Result = {
+  ...shopResult, from: 1_766_640_123_456, to: 1_766_640_129_876,
+  changes: [
+    { table: t('people'), kind: 'added', key: { id: SECRETS.id }, before: null, after: { id: SECRETS.id, name: SECRETS.name, mail: SECRETS.mail, amount: SECRETS.amount, born: SECRETS.born, extra: SECRETS.json, nothing: null } },
+    { table: t('people'), kind: 'changed', key: { id: '5' }, before: { id: '5', city: SECRETS.old, plan: 'free' }, after: { id: '5', city: 'Leeds-on-Sea', plan: 'gold' }, changedColumns: ['city', 'plan'] },
+  ],
+  checked: [{ table: t('people'), rowsBefore: 48_213, rowsAfter: 48_214 }, { table: t(`orders_${SECRETS.mail}`), rowsBefore: 1, rowsAfter: 1 }],
+  notChecked: [{ table: t('jobs'), code: 'failed', reason: SECRETS.note, roughRows: 91_357 }], notes: [SECRETS.note], findings: [], links: [],
+};
+
+/** The secret itself, its parts, and simple disguises. */
+function traces(html: string, secret: string): string[] {
+  const escaped = secret.replace(/[&<>"'`]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const words = secret.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4);
+  return [secret, escaped, ...words, [...secret].reverse().join(''), Buffer.from(secret).toString('base64').replace(/=+$/, ''), Buffer.from(secret).toString('hex')].filter((x) => html.toLowerCase().includes(x.toLowerCase()));
+}
+
+test('with everything hidden, no planted secret is in the file', () => {
+  const html = file(planted);
+  for (const secret of [...Object.values(SECRETS), 'Leeds-on-Sea', 'gold', '48213', '48,213', '91357', '91,357', String(planted.from), String(planted.to), '2025-12-25']) assert.deepEqual(traces(html, secret), [], secret);
+  assert.match(plain(html), /All values are hidden\..*Hidden: id , name , mail , amount , born , extra Empty: nothing/);
+  assert.match(plain(html), /could not be compared\. .*jobs : Reading it failed\..*extra notes about this result/);
+  assert.ok(traces(file(planted, 'people.name'), SECRETS.name).length > 0, 'the search itself must be able to find something');
+});
+
+test('a ticked column shows its values and nothing else', () => {
+  const html = file(planted, 'people.city');
+  assert.match(plain(html), /Values are shown in 1 column: people\.city \. All others are hidden\./);
+  assert.match(plain(html), /city Wolverhampton → Leeds-on-Sea plan hidden → new value/);
+  for (const [name, secret] of Object.entries(SECRETS)) if (name !== 'old') assert.deepEqual(traces(html, secret), [], secret);
+});
+
+test('the file loads nothing, runs nothing and says where it comes from without a link', () => {
+  for (const html of [file(shopResult), file(shopResult, 'emails.template', 'stock.quantity')]) {
+    assert.doesNotMatch(html, /https?:|\/\/|<script|<link|<img|<iframe|<form|\ssrc=|url\(|@import|javascript:|\son\w+=/i);
+    assert.match(html, /default-src 'none'; style-src 'unsafe-inline'/);
+    for (const [, to] of html.matchAll(/href="([^"]*)"/g)) assert.ok(html.includes(`id="${to!.slice(1)}"`), to);
+    assert.match(html, /Made with RowRipple, a tool that shows/);
+    assert.doesNotMatch(html, /safe to share|caused by|nothing else/i);
+  }
+  assert.match(REPORT_FILE, /^[a-z-]+\.html$/);
+});
+
+test('only the very object that the save screen made is accepted', () => {
+  const { report } = prepareSave(shopResult).preview([]);
+  assert.throws(() => reportHtml({ ...report }), /did not come from the save screen/);
+  assert.throws(() => reportHtml(shopResult as unknown as SavedResult), /did not come from the save screen/);
+});
+
+test('with everything hidden it still says what was touched, in the order of the declared links', () => {
+  const page = plain(file(shopResult));
+  assert.match(page, /4 rows changed in 3 tables during one action/);
+  assert.match(page, /Look here: emails got 2 rows that match in everything except their key and times\./);
+  assert.match(page, /In short \+ added orders , emails \(2 rows\) ~ changed stock : quantity How to read/);
+  assert.match(page, /emails \+ 2 rows added refers to orders \+ added emails row 1 and emails row 2 Hidden: id , order_id , template/);
+  assert.match(page, /quantity hidden → new value Key, not changed and hidden: product_id/);
+  assert.match(page, /1 table was checked and did not change products/);
+  assert.deepEqual(tableOrder(prepareSave(shopResult).preview([]).report).map((id) => JSON.parse(id)[1]), ['orders', 'emails', 'stock']);
+});
+
+test('changes to and from an empty value, and removed rows, are told apart', () => {
+  const row = (before: Value, after: Value): Change => ({ table: t('a'), kind: 'changed', key: { id: '1' }, before: { id: '1', x: before }, after: { id: '1', x: after }, changedColumns: ['x'] });
+  assert.match(plain(file(only([row(null, 'v')]))), / x empty → hidden /);
+  assert.match(plain(file(only([row('v', null)]))), / x hidden → empty /);
+  assert.match(plain(file(only([row('', 'v')]), 'a.x')), / x text without characters → v /);
+  assert.match(plain(file(only([{ table: t('a'), kind: 'removed', key: null, before: { x: 'v', y: null }, after: null }]))), /- removed a How to read.*Hidden: x Empty: y/);
+  assert.match(plain(file(only([]))), /No rows changed in the tables that were checked/);
+});
+
+test('many rows stay readable, and rows left out are counted', () => {
+  const changes = Array.from({ length: 5000 }, (_, i) => added('a', { id: `${i}`, x: 'v' }));
+  const hidden = file(only(changes));
+  assert.match(plain(hidden), /5,000 rows with the same pattern Hidden: id , x/);
+  assert.ok(hidden.length < 12_000);
+  assert.match(plain(file(only(changes), 'a.x')), /4,800 more rows changed in this table\. They are not in this file\./);
+  assert.match(plain(file(only([added('a', { id: '1', x: 'y'.repeat(9000) })]), 'a.x')), /all 9,000 characters.*7,000 more characters, not in this file/);
+});
+
+test('names and shown values never become markup', () => {
+  const evil = '</bdi></style><script>alert(1)</script><img src=x onerror="a">\'`&\u202e\0';
+  const table = t(evil, evil);
+  const html = file(only([{ table, kind: 'added', key: { [evil]: evil }, before: null, after: { [evil]: evil } }], {
+    checked: [{ table, rowsBefore: 0, rowsAfter: 1 }], notChecked: [{ table: t(`${evil}2`), code: 'locked', reason: evil }], views: [t(`${evil}3`)],
+    findings: [{ rule: 'same-row-added-twice', table, changes: [0], message: evil }],
+  }), `${evil}.${evil}`);
+  assert.doesNotMatch(html, /<script|<img|\0/);
+  assert.equal(html.match(/<\/style>/g)!.length, 1);
+  assert.equal(html.match(/<bdi>/g)!.length, html.match(/<\/bdi>/g)!.length);
+  assert.ok(html.includes('&#60;script&#62;'), 'the names should be there, as text');
+});

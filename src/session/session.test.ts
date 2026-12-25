@@ -6,7 +6,7 @@ import { startSession, TIMING, type Session } from './index.ts';
 import { test } from '../../test/time-limit.ts';
 
 /** The real times, 20 times faster. */
-const FAST: typeof TIMING = { look: 5, retry: 30, quietWatch: 150, quiet: 50, patience: 250, timer: 100, quickReading: 100 };
+const FAST: typeof TIMING = { look: 5, idleAfter: 3000, idleLook: 50, retry: 30, quietWatch: 150, quiet: 50, patience: 250, timer: 100, quickReading: 100 };
 const open: Session[] = [];
 afterEach(() => { for (const s of open.splice(0)) s.close(); });
 const table = (name: string): TableRef => ({ schema: null, name });
@@ -15,7 +15,7 @@ const table = (name: string): TableRef => ({ schema: null, name });
 function fake(options: { signal?: boolean; takes?: number } = {}) {
   const db = {
     tables: { orders: ['1'], jobs: [] } as Record<string, string[]>, keyed: true, takes: options.takes ?? 1,
-    reads: 0, busy: 0, down: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
+    reads: 0, busy: 0, looks: 0, down: false, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
     save(name: string, ...ids: string[]) { db.tables[name] = [...db.tables[name]!, ...ids]; db.moves++; },
   };
   const read = async (asked: ReadOptions = {}): Promise<Reading> => {
@@ -27,6 +27,8 @@ function fake(options: { signal?: boolean; takes?: number } = {}) {
     await sleep(db.takes);
     db.busy--;
     if (db.down) throw new Error('The database is down.');
+    // Not checked, but without a reason: our own check must refuse this.
+    if (db.spoil) return { database: 'sqlite', at, tables: [], links: [], views: [], notes: [], notChecked: [{ table: table('orders'), code: 'muted', reason: ' ' }] };
     return {
       database: 'sqlite', at, tables: all.filter((t) => !muted.has(tableId(t.table))), links: [], views: [], notes: [],
       notChecked: all.filter((t) => muted.has(tableId(t.table))).map((t) => ({ table: t.table, code: 'muted', reason: 'muted by you' })),
@@ -37,7 +39,7 @@ function fake(options: { signal?: boolean; takes?: number } = {}) {
     reader.openSignal = async () => {
       if (db.down) throw new Error('down');
       db.signals++;
-      return { async look() { if (db.down) throw new Error('down'); return String(db.moves); }, async close() { db.signals--; } };
+      return { async look() { db.looks++; if (db.down) throw new Error('down'); return String(db.moves); }, async close() { db.signals--; } };
     };
   }
   return { db, reader };
@@ -84,22 +86,143 @@ test('activity that never stops is read after a while, and never without a pause
   } finally { clearInterval(noise); }
 });
 
-test('tables that change during the quiet watch are background, and their early rows are not in the result', async () => {
+/** Changes `jobs` again and again, as a program does that runs by itself. */
+function beat(db: ReturnType<typeof fake>['db'], every = 20): () => void {
+  const timer = setInterval(() => db.save('jobs', `j${db.moves}`), every);
+  return () => clearInterval(timer);
+}
+const labels = (s: Session, which: 'action' | 'previous' = 'action') => {
+  const action = s.state()[which];
+  return Object.fromEntries(action?.result.changes.map((c, i) => [c.table.name, action.background[i]]) ?? []);
+};
+
+test('a table that keeps changing is background, and its early rows are not in the result', async () => {
   const { db, reader } = fake();
   const s = begin(reader);
-  await sleep(50); db.save('jobs', 'early');
+  const quiet = beat(db);
   await s.ready;
-  db.save('jobs', 'j'); db.save('orders', '2');
-  await until('both rows', () => ids(s)?.length === 2);
-  assert.deepEqual([ids(s), s.state().action!.background], [['2', 'j'], [false, true]]);
-  const { newsAt } = s.state().action!;
-  await sleep(20); db.save('jobs', 'k');
-  await until('the next job', () => ids(s)?.length === 3);
-  assert.deepEqual([s.state().action!.newsAt, s.state().action!.later], [newsAt, [null, null, null]], 'background noise is not news');
+  const early = db.tables['jobs']!.length;
+  db.save('orders', '2');
+  await until('both tables', () => Object.keys(labels(s)).length === 2);
+  assert.deepEqual(labels(s), { orders: false, jobs: true });
+  assert.ok(early > 2 && !ids(s)!.includes(db.tables['jobs']![0]), 'rows from before the start are listed');
+  const { newsAt, later } = s.state().action!;
+  const { reads } = db;
+  await until('more readings', () => db.reads > reads + 1);
+  quiet();
+  assert.deepEqual([s.state().action!.newsAt, later.every((l) => l === null)], [newsAt, true], 'background noise is not news');
+});
+
+test('one early click does not hide a table', async () => {
+  for (const moment of [30, 110]) {
+    const { db, reader } = fake();
+    const s = begin(reader);
+    await sleep(moment); db.save('orders', 'early');
+    await s.ready;
+    db.save('orders', '2');
+    await until('the row', () => ids(s)?.length === 1);
+    assert.deepEqual([ids(s), labels(s)], [['2'], { orders: false }], `clicked after ${moment}`);
+  }
+});
+
+test('the background is judged again for each action', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  let quiet = beat(db);
+  await s.ready;
+  const { reads } = db;
+  await until('two readings', () => db.reads >= reads + 2);
   await s.startNext();
-  db.save('jobs', 'l');
-  await until('the job after that', () => ids(s)?.length === 1);
-  assert.deepEqual(s.state().action!.background, [true], 'the next action forgot the background');
+  await until('it changed again', () => ids(s)!?.length > 0);
+  assert.deepEqual(labels(s), { jobs: true }, 'it kept changing, so it stays');
+  quiet();
+  await s.startNext();
+  db.save('jobs', 'last beat');
+  await until('it changed once', () => ids(s)?.includes('last beat') === true);
+  await s.startNext();
+  db.save('jobs', 'one click');
+  await until('the row', () => ids(s)?.includes('one click') === true);
+  assert.deepEqual(labels(s), { jobs: false }, 'it changed only once in the action before, so its next change is worth showing');
+  await s.startNext();
+  quiet = beat(db);
+  const now = db.reads;
+  await until('two readings', () => db.reads >= now + 2);
+  await s.startNext();
+  await until('it changed again', () => ids(s)!?.length > 0);
+  quiet();
+  assert.deepEqual(labels(s), { jobs: true }, 'it keeps changing again');
+});
+
+test('a background table that changes for the first time in an action is told once', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  const quiet = beat(db);
+  await s.ready;
+  await until('news', () => s.state().action !== null);
+  const { newsAt } = s.state().action!;
+  assert.notEqual(newsAt, null);
+  const { reads } = db;
+  await until('more readings', () => db.reads > reads + 1);
+  quiet();
+  assert.equal(s.state().action!.newsAt, newsAt);
+});
+
+test('treatAsNormal brings back what was already seen, now and in later actions', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  const quiet = beat(db);
+  await s.ready;
+  const jobs = tableId(table('jobs'));
+  const { reads: first } = db;
+  await until('two readings', () => db.reads >= first + 2);
+  await s.startNext();
+  await until('jobs again', () => labels(s)['jobs'] === true);
+  quiet();
+  await s.checkNow();
+  const { reads } = db;
+  const before = ids(s);
+  await sleep(5);
+  assert.equal(await s.treatAsNormal('["x","y"]'), false);
+  assert.equal(await s.treatAsNormal(jobs), true);
+  assert.equal(db.reads, reads, 'needs no reading');
+  assert.deepEqual([ids(s), labels(s), labels(s, 'previous')], [before, { jobs: false }, { jobs: false }]);
+  const { reads: now } = db;
+  const again = beat(db);
+  await until('two readings', () => db.reads >= now + 2);
+  await s.startNext();
+  await until('jobs once more', () => ids(s)!?.length > 0);
+  again();
+  assert.deepEqual(labels(s), { jobs: false });
+});
+
+test('a result that fails our own check is not shown, nor the old one in its place', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await s.ready;
+  await s.checkNow();
+  db.spoil = true; db.save('orders', '2');
+  await until('the error', () => s.state().error !== null);
+  assert.match(s.state().error!, /^RowRipple found a mistake in its own result, so it is not shown: .*Please report this\.$/);
+  assert.equal(s.state().action, null);
+  await s.startNext();
+  assert.deepEqual([s.state().previous, s.state().action, s.state().error], [null, null, null], 'the new action is not to blame');
+  assert.match(s.state().previousError!, /mistake in its own result/);
+  db.spoil = false;
+  await s.startNext(); // from the spoiled starting point
+  await s.startNext();
+  assert.deepEqual([s.state().previousError, ids(s, 'previous')], [null, []]);
+  await s.checkNow();
+  assert.deepEqual([ids(s), s.state().error], [[], null]);
+});
+
+test('two readings that can not be compared are explained too', async () => {
+  const { reader } = fake();
+  let other = false;
+  const s = begin({ ...reader, read: async (o) => ({ ...await reader.read(o), ...(other ? { database: 'postgres' as const } : {}) }) });
+  await s.ready;
+  other = true;
+  await s.checkNow();
+  assert.deepEqual([s.state().action, s.state().error], [null, 'RowRipple could not compare the two readings, so there is no result to show. Please report this.']);
 });
 
 test('late rows join the result, marked with how much later they came', async () => {
@@ -225,23 +348,39 @@ test('a muted table is not read, and is explained', async () => {
   assert.deepEqual(reasons(), []);
 });
 
-test('without a signal, a quick database is read on a timer and a slow one only when asked', async () => {
-  const quick = fake({ signal: false });
-  const s = begin(quick.reader);
+test('without a signal it reads on a timer; only several slow readings in a row stop that', async () => {
+  const { db, reader } = fake({ signal: false });
+  const s = begin(reader);
   await s.ready;
   assert.equal(s.state().watching, 'timer');
-  quick.db.save('orders', '2');
+  db.takes = 150; await s.checkNow(); // slow, once
+  const { reads: soFar } = db;
+  await sleep(60);
+  assert.equal(db.reads, soFar, 'read again without the rest that a slow reading asks for');
+  db.takes = 1;
+  db.save('orders', '2');
   await until('the row', () => ids(s)?.length === 1);
+  assert.equal(s.state().watching, 'timer');
+  db.takes = 150;
+  await until('giving up', () => s.state().watching === 'off', 10_000);
+  const { reads } = db;
+  await sleep(1000);
+  assert.equal(db.reads, reads);
+  db.takes = 1; await s.checkNow();
+  assert.equal(s.state().watching, 'timer', 'one quick reading is enough to go on');
+});
 
-  const slow = fake({ signal: false, takes: 150 });
-  const other = begin(slow.reader);
-  await other.ready;
-  const { reads } = slow.db;
-  slow.db.save('orders', '2');
-  await sleep(900);
-  assert.deepEqual([other.state().watching, slow.db.reads, other.state().action], ['off', reads, null]);
-  await other.checkNow();
-  assert.deepEqual(ids(other), ['2']);
+test('it looks less often when nothing happens, and often again after a save', async () => {
+  const { db, reader } = fake();
+  const s = startSession(reader, { ...FAST, idleAfter: 300, idleLook: 100 }); open.push(s);
+  await s.ready;
+  await sleep(400);
+  const idle = db.looks; await sleep(500);
+  assert.ok(db.looks - idle <= 6, `${db.looks - idle} looks while idle`);
+  db.save('orders', '2');
+  await until('the row', () => ids(s)?.length === 1);
+  const busy = db.looks; await sleep(100);
+  assert.ok(db.looks - busy >= 5, `${db.looks - busy} looks after a save`);
 });
 
 test('a first reading that fails ends the session; closing stops everything', async () => {
@@ -260,10 +399,4 @@ test('a first reading that fails ends the session; closing stops everything', as
   db.save('orders', '2');
   await sleep(150);
   assert.equal(db.reads, reads);
-});
-
-test('a reader that loses a table is caught instead of believed', async () => {
-  const twice = { table: table('x'), code: 'failed', reason: ' ' } as const;
-  const s = begin({ close: async () => {}, read: async () => ({ database: 'sqlite', at: 1, tables: [], notChecked: [twice], links: [], views: [], notes: [] }) });
-  await assert.rejects(s.ready, /mistake in its own result.*no reason is given/);
 });

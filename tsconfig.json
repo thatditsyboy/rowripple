@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    "target": "ES2024", "lib": ["ES2024"], "types": ["node"],
+    "target": "ES2024", "lib": ["ES2024", "ESNext.Collection"], "types": ["node"],
     "module": "NodeNext", "moduleResolution": "NodeNext",
     "strict": true, "noUncheckedIndexedAccess": true, "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true, "noUnusedLocals": true, "noUnusedParameters": true,

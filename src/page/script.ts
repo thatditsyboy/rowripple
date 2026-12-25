@@ -9,7 +9,8 @@ function sync(old, now) {
   if (old.nodeType !== now.nodeType || old.nodeName !== now.nodeName) { old.replaceWith(now); return; }
   if (old.nodeType !== 1) { if (old.data !== now.data) old.data = now.data; return; }
   for (const { name } of [...old.attributes]) if (name !== 'open' && !now.hasAttribute(name)) old.removeAttribute(name);
-  for (const { name, value } of now.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+  // What is open is up to the reader. The server decides only for new elements.
+  for (const { name, value } of now.attributes) if (name !== 'open' && old.getAttribute(name) !== value) old.setAttribute(name, value);
   syncChildren(old, now);
 }
 
@@ -30,12 +31,14 @@ function syncChildren(old, now) {
   while (at) drop();
 }
 
-/** Keeps what the reader looks at in place when something above it grows. */
+/** Keeps what the reader looks at in place when something above it grows: the focused element, or the topmost one. */
 function inPlace(change) {
-  const seen = scrollY > 0 && [...document.querySelectorAll('h3, h4, summary, #said')].find((node) => node.getBoundingClientRect().top >= 0);
-  const before = seen && seen.getBoundingClientRect().top;
+  const top = (node) => node.getBoundingClientRect().top;
+  const focused = document.activeElement !== document.body && top(document.activeElement) >= 0 && top(document.activeElement) < innerHeight && document.activeElement;
+  const seen = focused || (scrollY > 0 && [...document.querySelectorAll('h1, h2, h3, summary')].find((node) => top(node) >= 0 && node.checkVisibility()));
+  const before = seen && top(seen);
   change();
-  if (seen && seen.isConnected) scrollBy(0, seen.getBoundingClientRect().top - before);
+  if (seen && seen.isConnected) scrollBy({ top: top(seen) - before, behavior: 'instant' });
 }
 
 const events = new EventSource('events');
@@ -45,13 +48,21 @@ events.onmessage = ({ data }) => inPlace(() => {
     next.innerHTML = html;
     syncChildren(document.getElementById(id), next.content);
   }
+  document.title = document.getElementById('said').firstChild.textContent + ' RowRipple';
 });
 events.onerror = () => {
   const note = document.createElement('p');
-  note.className = 'trouble';
+  note.className = 'box trouble';
   note.textContent = 'RowRipple has stopped, so this page no longer updates. Start it again in the terminal.';
   document.getElementById('trouble').replaceChildren(note);
+  document.getElementById('activity').textContent = 'Stopped.';
+  for (const button of document.querySelectorAll('button')) button.disabled = true;
 };
+
+/** Paper can't be opened, so everything is. */
+let opened = [];
+addEventListener('beforeprint', () => { opened = [...document.querySelectorAll('#action details:not([open])')]; for (const node of opened) node.open = true; });
+addEventListener('afterprint', () => { for (const node of opened) node.open = false; });
 
 document.addEventListener('submit', (event) => {
   event.preventDefault();

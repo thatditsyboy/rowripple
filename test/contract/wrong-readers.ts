@@ -120,6 +120,7 @@ export const wrongPostgres: { does: string; faults: PostgresFaults; caughtBy: Re
   { does: "keeps the app's time limits", faults: { keepsTimeLimits: true }, caughtBy: { "time limits the app set for its own queries don't stop a reading": /./ } },
   { does: 'fixes only the best-known settings', faults: { fixesFewSettings: true }, caughtBy: { 'no setting of the database invents a change': CHANGES } },
   { does: 'shows a lost connection as an empty database', faults: { hidesLoss: true }, caughtBy: { 'a connection cut in the middle of a reading fails with one plain sentence': /was not read/ } },
+  { does: 'takes a column stored beside the key for a part of it', faults: { widensKeys: true }, caughtBy: { 'a column that is only stored beside the key is not part of the key': CHANGES } },
   { does: 'fills gaps in from the environment', faults: { usesEnvironment: true }, caughtBy: { 'nothing is taken from the environment': /environment/ } },
 ];
 export const wrongPostgresAnswers: Wrong[] = [
@@ -149,6 +150,7 @@ export const wrongSqlite: { does: string; faults: SqliteFaults; caughtBy: Record
   { does: 'holds a transaction open', faults: { staysOpen: true }, caughtBy: { 'no transaction or lock is left open between readings': /left/ } },
   { does: 'lets SQLite shorten numbers', faults: { castsToText: true }, caughtBy: { 'every kind of value: its smallest change is seen': /can't be seen/ } },
   { does: 'cuts text at a zero character', faults: { trustsText: true }, caughtBy: { 'every kind of value: its smallest change is seen': /char\(0\).*can't be seen/ } },
+  { does: 'replaces bytes that are not text', faults: { trustsText: true }, caughtBy: { 'text that is not valid text: its smallest change is seen': /can't be seen/ } },
   { does: 'turns binary data into text', faults: { decodesBinary: true }, caughtBy: { 'every kind of value: its smallest change is seen': /can't be seen/ } },
   { does: 'leaves files beside the database', faults: { leavesFiles: true }, caughtBy: { 'nothing is written, and no file is left behind, while the app is stopped': /changed the files/ } },
   { does: 'leaves a mark in the database', faults: { leavesMark: true }, caughtBy: { 'nothing is written': /wrote to/ } },

@@ -38,12 +38,14 @@ test('the time grows with the size of the file, whatever is in it', { timeout: 1
     'quotes never closed': names.map((n, i) => `${n}=${`"'\``[i % 3]}\\`).join('\n'),
   };
   for (const [what, text] of Object.entries(files)) {
-    const start = performance.now();
+    // Time of this process alone: a busy computer must not fail the test.
+    const start = process.cpuUsage();
     const file = parseEnvFile(text);
     const valueOf = valuesOf(file, {});
     let length = 0;
     for (const name of file.keys()) length += valueOf(name)?.length ?? 0;
-    const took = performance.now() - start;
+    const { user, system } = process.cpuUsage(start);
+    const took = (user + system) / 1000;
     assert.ok(took < 1000, `${what}: ${Math.round(took)} ms`);
     assert.ok(length <= 11 * text.length + 10_000, `${what}: grew to ${length}`);
   }

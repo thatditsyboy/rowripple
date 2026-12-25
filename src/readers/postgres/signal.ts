@@ -1,7 +1,8 @@
 import type { Client, QueryResult } from 'pg';
 
 const LONGEST_LOOK = 2000;
-const LOOKS_BETWEEN_COURTESY = 10;
+/** Well below the 5 seconds that Postgres waits. */
+const BETWEEN_COURTESIES = 2000;
 
 /**
  * The transaction snapshot changes with every commit on the server, at once and without any setting.
@@ -22,13 +23,14 @@ const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL search_path = pg_catalog;
 
 /** Watches on its own connection, which it closes when it is done or lost. */
 export function watchSnapshot(client: Client, ended: () => void): { look(): Promise<string>; close(): Promise<void> } {
-  let looks = 0;
+  let nextCourtesy = 0;
   const leave = (): void => { client.connection.stream.destroy(); ended(); };
   const look = async (): Promise<string> => {
     // A server that hangs, or a computer that slept, may never answer.
     const timer = setTimeout(leave, LONGEST_LOOK);
     try {
-      if (looks++ % LOOKS_BETWEEN_COURTESY === 0) {
+      if (performance.now() >= nextCourtesy) {
+        nextCourtesy = performance.now() + BETWEEN_COURTESIES;
         // The driver gives one answer per statement.
         const answers = await client.query(IN_THE_WAY) as unknown as QueryResult<{ blocked: boolean }>[];
         if (answers[2]!.rows[0]!.blocked) throw new Error('the database is about to be replaced');

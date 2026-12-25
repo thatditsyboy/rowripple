@@ -44,7 +44,7 @@ const id = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 /** Text that would look the same as a number, a binary value or quoted text in a column of this type. */
 function confusing(v: string, type: string): boolean {
   if (/^'*X'([0-9A-F]{2})*'+$/.test(v)) return true;
-  if (/CHAR|CLOB|TEXT/i.test(type)) return false;
+  if (/CHAR|CLOB|TEXT/i.test(type) && !/INT/i.test(type)) return false;
   if (/^'*-?Infinity'*$/.test(v)) return true;
   return /^(BLOB)?$/i.test(type) && (/^'.*'$/s.test(v) || /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(v));
 }

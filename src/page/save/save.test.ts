@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { shopResult, t } from '../../../test/fixtures/shop.ts';
+import { prepareSave } from '../../privacy/index.ts';
+import { saveScreens, type Answer, type SaveScreens } from './index.ts';
+
+const field = (html: string, name: string): string => new RegExp(`name="${name}" value="([\\w-]+)"`).exec(html)![1]!;
+const box = (html: string, table: string, column: string): string => {
+  const own = html.split('<details').find((part) => part.includes(`<bdi>${table}</bdi></span>`))!;
+  return new RegExp(`value="(\\d+)"[^>]*><span><span class="name"><bdi>${column}</bdi>`).exec(own)![1]!;
+};
+const form = (screen: Answer, ...columns: string[]): URLSearchParams =>
+  new URLSearchParams([['screen', field(screen.body, 'screen')], ['preview', field(screen.body, 'preview')], ...columns.map((c): [string, string] => ['column', c])]);
+const framed = (screens: SaveScreens, screen: Answer): string => screens.preview(field(screen.body, 'preview')).body;
+
+test('everything starts hidden, and says so', () => {
+  const screens = saveScreens();
+  const screen = screens.open(prepareSave(shopResult), 'A <remark>.');
+  assert.doesNotMatch(screen.body, / checked|order_confirmed|49\.00/);
+  assert.match(screen.body, /Every value is hidden until you tick its column\.[^]*A &#60;remark&#62;\.[^]*All values are hidden\.<\/strong> This is exactly the file/);
+  assert.match(screen.body, /This file shows table and column names, which rows changed, and every value in the columns you tick, so read the preview before you send it\./);
+  assert.doesNotMatch(screen.body, /safe to share/i);
+  assert.match(framed(screens, screen), /All values are hidden/);
+});
+
+test('what is saved is byte for byte what was previewed', () => {
+  const screens = saveScreens();
+  const first = screens.open(prepareSave(shopResult), null);
+  const ticks = [box(first.body, 'emails', 'template'), box(first.body, 'stock', 'quantity')];
+  const second = screens.update(form(first, ...ticks));
+  assert.equal(second.body.match(/ checked>/g)!.length, 2);
+  assert.match(second.body, /Values are shown from 2 columns\./);
+  const saved = screens.file(form(second, ...ticks));
+  assert.equal(saved.body, framed(screens, second));
+  assert.match(saved.body, /order_confirmed[^]*<bdi>12<\/bdi> → <bdi>11<\/bdi>/);
+  assert.equal(saved.headers['content-disposition'], 'attachment; filename="rowripple-report.html"');
+});
+
+test('nothing is saved if the ticks are not those of the preview', () => {
+  const screens = saveScreens();
+  const first = screens.open(prepareSave(shopResult), null);
+  const template = box(first.body, 'emails', 'template');
+  const second = screens.update(form(first, template));
+  const wrong = [
+    () => form(second), // unticked in a hurry: the preview still shows the values
+    () => form(second, template, box(first.body, 'orders', 'total')),
+    () => { const old = form(second, template); old.set('preview', field(first.body, 'preview')); return old; },
+  ];
+  for (const make of wrong) {
+    const answer = screens.file(make());
+    assert.equal(answer.headers['content-disposition'], undefined);
+    assert.match(answer.body, /Nothing was saved yet/);
+    screens.update(form(answer, template));
+  }
+  assert.equal(screens.preview(field(first.body, 'preview')).status, 404, 'an old preview can no longer be read');
+  for (const answer of [screens.update(new URLSearchParams('screen=x')), screens.file(new URLSearchParams())]) assert.equal(answer.status, 404);
+});
+
+test('ticking a linked column warns on the screen, and the file does not hold the warning', () => {
+  const screens = saveScreens();
+  const first = screens.open(prepareSave(shopResult), null);
+  assert.match(first.body, /<bdi>order_id<\/bdi><\/span> <span class="dim">linked/);
+  const second = screens.update(form(first, box(first.body, 'emails', 'order_id')));
+  assert.match(second.body, /class="box warn"><bdi>The columns you ticked can also give away hidden values in public\.orders\.id/);
+  assert.doesNotMatch(framed(screens, second), /give away/);
+});
+
+test('large results start folded, except the first table and those with a finding', () => {
+  const wide = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`c${i}`, 'x']));
+  const result = { ...shopResult, changes: [...shopResult.changes, ...['z1', 'z2'].map((name) => ({ table: t(name), kind: 'added', key: null, before: null, after: wide }) as const)] };
+  const { body } = saveScreens().open(prepareSave(result), null);
+  const open = [...body.matchAll(/<details([^>]*)><summary><span class="name"><bdi>([^<]*)/g)].filter((m) => m[1]!.includes(' open')).map((m) => m[2]);
+  assert.deepEqual(open, ['orders', 'emails']);
+});
+
+test('strict headers name only our own styles and script', () => {
+  const screens = saveScreens();
+  const screen = screens.open(prepareSave(shopResult), null);
+  const sha = (html: string, tag: string): string => createHash('sha256').update(new RegExp(`<${tag}>([^]*?)</${tag}>`).exec(html)![1]!).digest('base64');
+  assert.equal(screen.headers['content-security-policy'], `default-src 'none'; style-src 'sha256-${sha(screen.body, 'style')}'; script-src 'sha256-${sha(screen.body, 'script')}'; connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`);
+  assert.match(screen.body, /<iframe [^>]*sandbox>/);
+  const report = `default-src 'none'; style-src 'sha256-${sha(framed(screens, screen), 'style')}'; base-uri 'none'; form-action 'none'; sandbox; frame-ancestors`;
+  assert.equal(screens.preview(field(screen.body, 'preview')).headers['content-security-policy'], `${report} 'self'`);
+  assert.equal(screens.file(form(screen)).headers['content-security-policy'], `${report} 'none'`);
+});
+
+test('real names on the screen never become markup, and only a few screens stay open', () => {
+  const evil = '</bdi></style><script>alert(1)</script>"\'\0';
+  const screens = saveScreens();
+  const draft = prepareSave({ ...shopResult, findings: [], links: [], changes: [{ table: t(evil, evil), kind: 'added', key: null, before: null, after: { [evil]: '1' } }] });
+  const first = screens.open(draft, evil);
+  assert.equal(first.body.match(/<script/g)!.length, 1);
+  assert.doesNotMatch(first.body, /\0/);
+  for (let i = 0; i < 4; i++) screens.open(draft, null);
+  assert.equal(screens.update(form(first)).status, 404);
+});

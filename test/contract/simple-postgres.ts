@@ -67,6 +67,8 @@ export interface PostgresFaults {
   hidesLoss?: boolean;
   /** Reads values of any size. */
   noSizeLimit?: boolean;
+  /** Takes every column of the key's index for a part of the key. */
+  widensKeys?: boolean;
   /** Lists the extra link entries Postgres keeps for partitions. */
   repeatsLinks?: boolean;
   /** Reads the columns of a table that the user may see, and says nothing about the rest. */
@@ -88,7 +90,7 @@ const RELATIONS = `SELECT c.oid::text AS oid, n.nspname AS schema, c.relname AS 
     ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
       AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT') ORDER BY a.attnum) AS allowed,
     ARRAY(SELECT a.attname::text FROM pg_catalog.pg_index i, unnest(i.indkey) WITH ORDINALITY k (attnum, place), pg_catalog.pg_attribute a
-      WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid AND a.attnum = k.attnum ORDER BY k.place) AS key
+      WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid AND a.attnum = k.attnum AND k.place <= i.indnkeyatts ORDER BY k.place) AS key
   FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind IN ('r', 'p', 'm', 'f', 'v') AND c.oid >= 16384
   ORDER BY n.nspname, c.relname`;
@@ -155,7 +157,8 @@ export async function openSimplePostgres(database: Database, faults: PostgresFau
     if (waitForLocks) await client.query('SET LOCAL lock_timeout = 0');
     const at = Date.now();
     moved = false;
-    const all = (await client.query(faults.trustsSearchPath ? RELATIONS.replaceAll('pg_catalog.pg_', 'pg_') : RELATIONS)).rows as Rel[];
+    const relations = faults.widensKeys ? RELATIONS.replace('AND k.place <= i.indnkeyatts', '') : RELATIONS;
+    const all = (await client.query(faults.trustsSearchPath ? relations.replaceAll('pg_catalog.pg_', 'pg_') : relations)).rows as Rel[];
     const linkRows = (await client.query(LINKS)).rows as Record<string, never>[];
     const tables: TableRows[] = [];
     const notChecked: NotChecked[] = [];

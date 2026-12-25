@@ -16,6 +16,7 @@ export async function demo(): Promise<void> {
   let reader: Reader | undefined;
   let session: Session | undefined;
   let page: Page | undefined;
+  let forgetFile = (): void => {};
   try {
     process.stdout.write('Starting a small demo shop, with RowRipple watching its database. This takes a few seconds.\n');
     reader = await openSqlite({ kind: 'sqlite', file: shop.file });
@@ -26,9 +27,10 @@ export async function demo(): Promise<void> {
     const address = await shop.open(page.address);
     page.linkTo('the demo shop', address);
     process.stdout.write(`Ready. Place the order in the shop, then see what it changed.\n  Shop:      ${address}\n  RowRipple: ${page.address}\nPress Ctrl+C here to stop. The shop and its data are then removed.\n`);
-    openBrowser(address);
+    forgetFile = openBrowser(address);
     await stopped;
   } finally {
+    forgetFile();
     session?.ready.catch(() => {}); // stopping makes an unfinished first reading fail
     session?.close();
     await page?.close();

@@ -10,18 +10,20 @@ export async function watch(database: Database): Promise<void> {
   const reader = database.kind === 'postgres' ? await openPostgres(database) : await openSqlite(database);
   const stopped = new Promise<'stopped'>((resolve) => {
     // Once: a second Ctrl+C ends the program at once, should closing ever hang.
-    for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => resolve('stopped'));
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve('stopped'));
   });
   const session = startSession(reader);
   let page: Page | undefined;
+  let forgetFile = (): void => {};
   try {
     page = await startPage(session);
     process.stdout.write(`Getting ready. Don't click in your app yet.\nOpen ${page.address}\n`);
-    openBrowser(page.address);
+    forgetFile = openBrowser(page.address);
     if (await Promise.race([session.ready, stopped]) === 'stopped') return;
     process.stdout.write('Ready. Click something in your app. Press Ctrl+C here to stop.\n');
     await stopped;
   } finally {
+    forgetFile();
     session.ready.catch(() => {}); // stopping makes an unfinished first reading fail
     session.close();
     await page?.close();
