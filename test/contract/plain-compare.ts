@@ -1,0 +1,44 @@
+/**
+ * A small comparer written only for these tests, from the rules in `src/core/result.ts`. It is kept
+ * apart from the product's comparer, so that one mistake can't hide in both.
+ */
+import { tableId, type Change, type Reading, type Row, type TableRows } from '../../src/core/result.ts';
+
+const toRow = (t: TableRows, values: readonly (string | null)[]): Row => Object.fromEntries(t.columns.map((c, i) => [c, values[i]!]));
+const identity = (row: Row, columns: readonly string[]): string => JSON.stringify(columns.map((c) => row[c]));
+
+export function plainCompare(before: Reading, after: Reading): Change[] {
+  const unread = new Set([...before.notChecked, ...after.notChecked].map((n) => tableId(n.table)));
+  const ids = new Set([...before.tables, ...after.tables].map((t) => tableId(t.table)).filter((id) => !unread.has(id)));
+  return [...ids].flatMap((id) => compareTable(
+    before.tables.find((t) => tableId(t.table) === id),
+    after.tables.find((t) => tableId(t.table) === id),
+  ));
+}
+
+function compareTable(old: TableRows | undefined, now: TableRows | undefined): Change[] {
+  const { table, columns, key } = (now ?? old)!;
+  const oldRows = old?.rows.map((r) => toRow(old, r)) ?? [];
+  const nowRows = now?.rows.map((r) => toRow(now, r)) ?? [];
+
+  // Equal whole rows cancel out one for one, so duplicates are counted.
+  const waiting = new Map<string, Row[]>();
+  for (const row of oldRows) {
+    const id = identity(row, columns);
+    waiting.set(id, [...(waiting.get(id) ?? []), row]);
+  }
+  const fresh = nowRows.filter((row) => !waiting.get(identity(row, columns))?.pop());
+  const gone = [...waiting.values()].flat();
+
+  const keyed = key.length > 0 && (!old || !now || JSON.stringify(old.key) === JSON.stringify(now.key));
+  const keyOf = (row: Row): Row | null => (keyed ? Object.fromEntries(key.map((k) => [k, row[k]!])) : null);
+  const changes: Change[] = [];
+  for (const row of gone) {
+    const at = keyed ? fresh.findIndex((f) => identity(f, key) === identity(row, key)) : -1;
+    const [match] = at < 0 ? [] : fresh.splice(at, 1);
+    changes.push(match
+      ? { kind: 'changed', table, key: keyOf(row), before: row, after: match, changedColumns: columns.filter((c) => row[c] !== match[c]) }
+      : { kind: 'removed', table, key: keyOf(row), before: row, after: null });
+  }
+  return [...changes, ...fresh.map((row): Change => ({ kind: 'added', table, key: keyOf(row), before: null, after: row }))];
+}

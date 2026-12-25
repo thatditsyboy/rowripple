@@ -1,0 +1,157 @@
+/**
+ * A small Postgres reader for the self-check only. It is slow and has no size limits, but it is
+ * right. Each fault turns one part of it wrong, to prove that the contract notices.
+ */
+import pg from 'pg';
+import type { Database, Link, NotChecked, NotCheckedCode, PostgresDatabase, Reader, Reading, TableRef, TableRows } from '../../src/core/result.ts';
+import { tableId } from '../../src/core/result.ts';
+
+export interface PostgresFaults {
+  /** Each statement sees a different moment. */
+  separateMoments?: boolean;
+  /** Trusts a table that a TRUNCATE or a rewrite made look empty. */
+  trustsEmptied?: boolean;
+  /** Leaves the transaction open after the reading. */
+  staysOpen?: boolean;
+  /** Waits for a locked table as long as it takes. */
+  waitsForever?: boolean;
+  /** Keeps every table locked until the reading ends. */
+  keepsLocks?: boolean;
+  /** Lets row-level security hide rows without a word. */
+  acceptsHiddenRows?: boolean;
+  /** Reports every table with row-level security as hidden, even to users who see all rows. */
+  distrustsAllPolicies?: boolean;
+  /** Uses the display settings the database happens to have. */
+  borrowsSettings?: boolean;
+  /** Reads through `::text`, which runs casts the app defined, on a connection that may write. */
+  runsAppCasts?: boolean;
+  /** Passes the database's own error text on to the user. */
+  repeatsErrors?: boolean;
+  /** Reads partitions as tables of their own too. */
+  readsPartitionsTwice?: boolean;
+  /** Reads a parent table together with the tables that inherit from it. */
+  readsHeirsTwice?: boolean;
+  /** Finds tables through names the app can take over. */
+  trustsSearchPath?: boolean;
+  /** Counts something in a sequence of the app. */
+  usesSequence?: boolean;
+  /** Has no answer to a connection that breaks. */
+  ignoresLostConnection?: boolean;
+  /** Gives up on the whole reading when one table fails. */
+  failsAltogether?: boolean;
+  /** Lets the environment supply what is missing. */
+  usesEnvironment?: boolean;
+  /** Lists the extra link entries Postgres keeps for partitions. */
+  repeatsLinks?: boolean;
+  /** Reads the columns of a table that the user may see, and says nothing about the rest. */
+  skipsForbiddenColumns?: boolean;
+}
+
+type Rel = TableRef & { oid: string; kind: string; temporary: boolean; partition: boolean; policies: boolean; protectedRows: boolean; columns: string[]; allowed: string[]; key: string[] };
+const id = pg.escapeIdentifier;
+
+const RELATIONS = `SELECT c.oid::text AS oid, n.nspname AS schema, c.relname AS name, c.relkind AS kind, c.relispartition AS partition,
+    c.relpersistence = 't' AS temporary, pg_catalog.row_security_active(c.oid) AS policies, c.relrowsecurity AS "protectedRows",
+    ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum) AS columns,
+    ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+      AND pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT') ORDER BY a.attnum) AS allowed,
+    ARRAY(SELECT a.attname::text FROM pg_catalog.pg_index i, unnest(i.indkey) WITH ORDINALITY k (attnum, place), pg_catalog.pg_attribute a
+      WHERE i.indrelid = c.oid AND i.indisprimary AND a.attrelid = c.oid AND a.attnum = k.attnum ORDER BY k.place) AS key
+  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind IN ('r', 'p', 'm', 'f', 'v') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%'
+  ORDER BY n.nspname, c.relname`;
+
+const columnsOf = (keys: string, rel: string): string =>
+  `ARRAY(SELECT a.attname::text FROM unnest(${keys}) WITH ORDINALITY k (attnum, place) JOIN pg_catalog.pg_attribute a ON a.attrelid = ${rel} AND a.attnum = k.attnum ORDER BY k.place)`;
+const LINKS = `SELECT fn.nspname AS from_schema, f.relname AS from_name, ${columnsOf('x.conkey', 'x.conrelid')} AS from_columns,
+    tn.nspname AS to_schema, t.relname AS to_name, ${columnsOf('x.confkey', 'x.confrelid')} AS to_columns, x.conparentid = 0 AS own
+  FROM pg_catalog.pg_constraint x JOIN pg_catalog.pg_class f ON f.oid = x.conrelid JOIN pg_catalog.pg_namespace fn ON fn.oid = f.relnamespace
+    JOIN pg_catalog.pg_class t ON t.oid = x.confrelid JOIN pg_catalog.pg_namespace tn ON tn.oid = t.relnamespace WHERE x.contype = 'f'`;
+
+/** Tables whose storage was replaced after the view of the database was taken. */
+const REPLACED = `SELECT FROM pg_catalog.pg_class c WHERE c.relkind IN ('r', 'm') AND c.oid >= 16384 AND c.relfilenode IS DISTINCT FROM pg_catalog.pg_relation_filenode(c.oid)`;
+
+async function connect(target: PostgresDatabase, faults: PostgresFaults): Promise<pg.Client> {
+  let failure: unknown;
+  for (const host of target.hosts) {
+    const client = new pg.Client({
+      host, port: target.port, user: target.user, database: target.database, ssl: target.ssl,
+      // `pg` looks in the environment for whatever is empty here.
+      ...(faults.usesEnvironment ? { password: target.password() } : { options: '-c geqo=on', password: target.password() ?? 'none given' }),
+    });
+    if (!faults.ignoresLostConnection) client.on('error', () => {});
+    try { await client.connect(); return client; } catch (error) { failure = error; }
+  }
+  throw failure;
+}
+
+export async function openSimplePostgres(database: Database, faults: PostgresFaults = {}): Promise<Reader> {
+  if (database.kind !== 'postgres') throw new Error('This reader is for Postgres.');
+  const client = await connect(database, faults);
+  const settings = faults.borrowsSettings ? [] : ["TimeZone = 'UTC'", "DateStyle = 'ISO, YMD'", "IntervalStyle = 'postgres'", 'extra_float_digits = 1', "bytea_output = 'hex'"];
+  if (!faults.runsAppCasts) settings.push('default_transaction_read_only = on');
+  if (!faults.waitsForever) settings.push("lock_timeout = '1s'");
+  if (!faults.trustsSearchPath) settings.push("search_path = ''");
+  if (!faults.acceptsHiddenRows) settings.push('row_security = off');
+  for (const s of settings) await client.query(`SET ${s}`);
+
+  const raw = { getTypeParser: () => (text: string) => text } as unknown as pg.CustomTypesConfig;
+
+  async function readTable(rel: Rel): Promise<TableRows> {
+    const columns = faults.skipsForbiddenColumns ? rel.allowed : rel.columns;
+    const list = columns.map((c) => (faults.runsAppCasts || faults.repeatsErrors ? `${id(c)}::text` : id(c))).join(', ');
+    const only = rel.kind === 'r' && !faults.readsHeirsTwice ? 'ONLY ' : '';
+    const { rows } = await client.query({ text: `SELECT ${list} FROM ${only}${id(rel.schema!)}.${id(rel.name)}`, rowMode: 'array', types: raw });
+    return { table: { schema: rel.schema, name: rel.name }, columns, key: rel.key.filter((k) => columns.includes(k)), rows };
+  }
+
+  async function attempt(): Promise<{ reading: Reading; stale: boolean }> {
+    await client.query(`BEGIN ISOLATION LEVEL ${faults.separateMoments ? 'READ COMMITTED' : 'REPEATABLE READ'}`);
+    const at = Date.now();
+    const all = (await client.query(faults.trustsSearchPath ? RELATIONS.replaceAll('pg_catalog.pg_', 'pg_') : RELATIONS)).rows as Rel[];
+    const linkRows = (await client.query(LINKS)).rows as Record<string, never>[];
+    const tables: TableRows[] = [];
+    const notChecked: NotChecked[] = [];
+    const views: TableRef[] = [];
+    for (const rel of all) {
+      const table: TableRef = { schema: rel.schema, name: rel.name };
+      const skip = (code: NotCheckedCode, reason: string): void => { notChecked.push({ table, code, reason }); };
+      if (rel.kind === 'v') { views.push(table); continue; }
+      if (rel.partition && !faults.readsPartitionsTwice) continue;
+      if (muted.has(tableId(table))) { skip('muted', 'muted by you'); continue; }
+      if (rel.kind === 'f') { skip('other-database', 'its rows are in another database'); continue; }
+      if (rel.temporary) { skip('unsupported', 'a temporary table belongs to one connection'); continue; }
+      if (faults.acceptsHiddenRows ? false : faults.distrustsAllPolicies ? rel.protectedRows : rel.policies) { skip('hidden-rows', 'rows may be hidden from this user'); continue; }
+      await client.query('SAVEPOINT one_table');
+      try { tables.push(await readTable(rel)); } catch (error) {
+        const { code, message } = error as { code?: string; message: string };
+        if (code === undefined || faults.failsAltogether) throw error;
+        if (code === '55P03') skip('locked', 'another program has locked it');
+        else if (code === '42501') skip('no-permission', 'this user may not read it');
+        else skip('failed', faults.repeatsErrors ? message : 'it could not be read');
+        await client.query('ROLLBACK TO SAVEPOINT one_table');
+      }
+      await client.query(faults.keepsLocks ? 'RELEASE SAVEPOINT one_table' : 'ROLLBACK TO SAVEPOINT one_table');
+    }
+    const stale = (await client.query(REPLACED)).rowCount! > 0;
+    const links = linkRows.filter((l) => l['own'] || faults.repeatsLinks).map((l): Link => ({
+      from: { schema: l['from_schema']!, name: l['from_name']! }, fromColumns: l['from_columns']!, to: { schema: l['to_schema']!, name: l['to_name']! }, toColumns: l['to_columns']!,
+    }));
+    if (faults.usesSequence) await client.query('SELECT nextval(oid::regclass) FROM pg_catalog.pg_class WHERE relkind = \'S\'').catch(() => {});
+    return { stale, reading: { database: 'postgres', at, tables, notChecked, links, views, notes: [] } };
+  }
+
+  let muted = new Set<string>();
+  return {
+    async read(options = {}) {
+      muted = new Set(options.muted?.map(tableId));
+      for (let tries = 1; ; tries++) {
+        const { reading, stale } = await attempt().catch(async (error: unknown) => { await client.query('ROLLBACK').catch(() => {}); throw error; });
+        if (!faults.staysOpen) await client.query('COMMIT');
+        if (!stale || faults.trustsEmptied) return reading;
+        if (tries === 10) throw new Error('The tables kept being replaced. Try again.');
+      }
+    },
+    close: () => client.end(),
+  };
+}
