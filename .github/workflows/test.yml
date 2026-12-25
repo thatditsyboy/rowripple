@@ -1,0 +1,78 @@
+name: Test
+
+# Started by hand only.
+on:
+  workflow_dispatch:
+    inputs:
+      linux:
+        description: Linux runs, as a JSON list of Node and Postgres versions
+        default: '[{"node":"24","postgres":"17"}]'
+      windows:
+        description: Also run on Windows
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux, Node ${{ matrix.run.node }}, Postgres ${{ matrix.run.postgres }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJSON(inputs.linux) }}
+    services:
+      postgres:
+        image: postgres:${{ matrix.run.postgres }}
+        env:
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+        ports: ['127.0.0.1:5499:5432']
+        options: --health-cmd "pg_isready -U dev" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.run.node }}
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+        env:
+          ROWRIPPLE_TEST_PG: postgres://dev:dev@127.0.0.1:5499/postgres
+      - run: bash scripts/try-package.sh
+
+  windows:
+    name: Windows, Node 24
+    if: inputs.windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - name: Start a Postgres of our own
+        run: |
+          printf dev > "$RUNNER_TEMP/password"
+          "$PGBIN/initdb" -D "$RUNNER_TEMP/data" -U dev --pwfile="$RUNNER_TEMP/password" -A scram-sha-256 -E UTF8 --locale=C
+          "$PGBIN/pg_ctl" -D "$RUNNER_TEMP/data" -l "$RUNNER_TEMP/postgres.log" -o "-p 5499 -c listen_addresses=127.0.0.1" -w start
+      - run: npm test
+        env:
+          ROWRIPPLE_TEST_PG: postgres://dev:dev@127.0.0.1:5499/postgres
+      - run: bash scripts/try-package.sh
