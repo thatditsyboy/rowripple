@@ -3,7 +3,7 @@ import { IN_HELP, LIMITS, wrapped } from '../../core/limits.ts';
 /** Each of these fits one screen of 80 by 24 characters. */
 
 export const HELP = `RowRipple: click in an app, and see which rows changed in its database.
-For apps you didn't write, on a local Postgres. Read-only.
+For apps you didn't write, on a local Postgres or SQLite. Read-only.
 
   npx rowripple                   in the app's folder: watch its database
   npx rowripple demo              try it on a small made-up shop

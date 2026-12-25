@@ -1,0 +1,15 @@
+# Changelog
+
+Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may change how a command works. The JSON format has [its own number](docs/json.md).
+
+## 0.1.0 (not released yet)
+
+First version.
+
+- `npx rowripple`: a live page that shows which rows changed in a local Postgres database or a SQLite file.
+- `npx rowripple demo`: the same page on a small made-up shop.
+- `npx rowripple run -- <command>`: the rows a command changed, for Postgres and SQLite, also as JSON.
+- Every table that was not checked is named, with a reason.
+- A hint when the same row seems to be added twice.
+- A report as one HTML file, or as text for a pull request. Values stay hidden until you tick their column.
+- `npx rowripple limits`: what RowRipple can't see or promise.

@@ -4,6 +4,10 @@
   "private": true,
   "description": "Click in an app. See which rows changed in its database.",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/thatditsyboy/rowripple.git" },
+  "homepage": "https://github.com/thatditsyboy/rowripple#readme",
+  "bugs": "https://github.com/thatditsyboy/rowripple/issues",
+  "keywords": ["postgres", "sqlite", "database", "diff", "changes", "debugging", "developer-tools"],
   "type": "module",
   "engines": {
     "node": "^22.16.0 || >=24.0.0"

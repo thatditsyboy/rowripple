@@ -1,0 +1,113 @@
+# RowRipple
+
+**Click in an app. See which rows changed in its database.**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.png">
+  <img src="docs/images/demo-light.png" width="800" alt="5 rows changed in 4 tables. Look here: emails got 2 rows that differ only in id.">
+</picture>
+
+One order in the demo shop, and it queued the same email twice. Try it, without a database of your own:
+
+```sh
+npx rowripple demo
+```
+
+## Use it on your own app
+
+Start an app that uses Postgres on your computer. Then, in its folder:
+
+```sh
+npx rowripple
+```
+
+It looks for the database address in `DATABASE_URL` and your `.env` files, and asks before it reads. When the page in your browser says "Ready", click something in your app. The changed rows appear there. Press "Start next action" before the next click.
+
+For a SQLite file, name it:
+
+```sh
+npx rowripple --db ./app.db
+```
+
+## See what a command changes
+
+```sh
+npx rowripple run --db ./app.db -- npm test
+```
+
+```text
+2 rows changed in 1 table.
+
+orders: 1 added, 1 changed
+  ~ changed id=1  status: new -> paid
+  + added   id=2  customer_id=1  total_cents=2400  status=new
+```
+
+Your command's exit code is kept. For rows that are saved late, add `--settle 3` to read again after 3 seconds.
+
+**For AI coding tools**, write the result as [JSON](docs/json.md):
+
+```sh
+npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test
+```
+
+`--db` is needed when there is no terminal to ask in. The AI tool will see real values from your database.
+
+## Share a report
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.png">
+  <img src="docs/images/report-light.png" width="800" alt="A saved report of the same order, with all values hidden.">
+</picture>
+
+"Save report" makes one HTML file. Every value is hidden until you tick its column. Table and column names stay visible, so read the preview first.
+
+## What it can't see
+
+<!-- These sentences come from src/core/limits.ts. A test compares them. -->
+- A row added and removed between the two readings can't be seen.
+- Another program writing at the same time shows up too. We can't tell who made a change.
+- Files, queues, caches and other databases are not compared.
+- Very large tables may not be checked. They are always named.
+
+<details>
+<summary>Rarer limits</summary>
+
+- RowRipple logs in for each reading. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
+- Postgres money values are always shown like $12.34, whatever currency your database uses.
+- Postgres large objects are not compared. If the database has any, they are named as not checked.
+- RowRipple has not been tested with a real PgBouncer. Give it the address of Postgres itself, not of the pooler.
+- An app can attach a second SQLite file to its first one. RowRipple sees only the file you name, and can't notice the other.
+- While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked".
+- RowRipple keeps what it reads in memory. A database with several hundred megabytes of text can need about 1 GB.
+- A very unusual SQLite file can keep RowRipple so busy that Ctrl+C does nothing. Close the terminal window then.
+
+</details>
+
+## Other ways to do this
+
+- **Query logs** show every statement, in order. RowRipple shows only which rows ended up different.
+- **A script from an AI agent** may be all you need for one app.
+- **[driftjs](https://github.com/pritam-ago/driftjs)** compares Postgres snapshots and can restore old rows. RowRipple can't.
+- **[diffium-db](https://github.com/kubeden/diffium-db)** watches Postgres in the terminal, structure included.
+- **[tabletrace](https://github.com/monorka/tabletrace-cli)** watches Postgres tables you pick, in the terminal or a [desktop app](https://github.com/monorka/tabletrace-oss).
+- **[dbwatch](https://github.com/kanchingyg/dbwatch)** compares SQLite and D1 around a command. It can undo, and has an MCP server.
+
+Pick RowRipple to click in the app and read the result in a browser, or to send a report with values hidden. It names every table it didn't check.
+
+## Privacy
+
+- No telemetry, no account. RowRipple sends your data nowhere.
+- The database is opened read-only. Addresses on other computers are refused, but a tunnel looks local.
+- The live page shows real values. It opens only on your computer, and only with the secret address that RowRipple prints.
+- `npx` uses files from the folder you are in. For an app you don't trust, start RowRipple in an empty folder and paste the address there.
+
+## What it was tested with
+
+Postgres 17 and SQLite files, on Node 22.16 and 24.14, on a Mac with Apple silicon. Not tested: Linux, Windows, other Postgres versions. Needs Node 22.16 or newer in version 22, or Node 24 or newer.
+
+## Something wrong?
+
+[Open an issue](https://github.com/thatditsyboy/rowripple/issues) with your database, its version and what you expected. Leave out private data. [Security problems](SECURITY.md) go elsewhere.
+
+[Contributing](CONTRIBUTING.md) · [Changes](CHANGELOG.md) · [MIT licence](LICENSE)
