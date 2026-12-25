@@ -1,35 +1,30 @@
-import { spawn } from 'node:child_process';
-import type { PostgresDatabase, Reader } from '../core/result.ts';
+import type { Database } from '../core/result.ts';
 import { startPage, type Page } from '../page/index.ts';
 import { openPostgres } from '../readers/postgres/index.ts';
+import { openSqlite } from '../readers/sqlite/index.ts';
 import { startSession } from '../session/index.ts';
+import { openBrowser } from './browser.ts';
 
 /** Runs until Ctrl+C. Fails with one plain sentence if the database can't be opened or read. */
-export async function watch(database: PostgresDatabase): Promise<void> {
-  const reader = await openPostgres(database);
+export async function watch(database: Database): Promise<void> {
+  const reader = database.kind === 'postgres' ? await openPostgres(database) : await openSqlite(database);
   const stopped = new Promise<'stopped'>((resolve) => {
     // Once: a second Ctrl+C ends the program at once, should closing ever hang.
     for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => resolve('stopped'));
   });
-  process.stdout.write("Getting ready. Don't click in your app yet.\n");
-  const starting = start(reader);
+  const session = startSession(reader);
+  let page: Page | undefined;
   try {
-    const page = await Promise.race([starting, stopped]);
-    if (page === 'stopped') return;
-    process.stdout.write(`Ready. Open ${page.address}\nPress Ctrl+C to stop.\n`);
-    if (process.stdout.isTTY) openBrowser(page.address);
+    page = await startPage(session);
+    process.stdout.write(`Getting ready. Don't click in your app yet.\nOpen ${page.address}\n`);
+    openBrowser(page.address);
+    if (await Promise.race([session.ready, stopped]) === 'stopped') return;
+    process.stdout.write('Ready. Click something in your app. Press Ctrl+C here to stop.\n');
     await stopped;
-    await page.close();
   } finally {
-    starting.catch(() => {}); // closing the reader makes an unfinished first reading fail
+    session.ready.catch(() => {}); // stopping makes an unfinished first reading fail
+    session.close();
+    await page?.close();
     await reader.close();
   }
-}
-
-const start = async (reader: Reader): Promise<Page> => startPage(await startSession(reader));
-
-/** The address is printed too, so a computer without a browser is no reason to fail. */
-function openBrowser(address: string): void {
-  const [command, ...args] = process.platform === 'darwin' ? ['open'] : process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : ['xdg-open'];
-  spawn(command!, [...args, address], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
 }

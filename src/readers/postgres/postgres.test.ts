@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
-import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import pg from 'pg';
@@ -11,6 +10,7 @@ import { problems, tableName, type Change, type PostgresDatabase, type Reading, 
 import { connect, inReading } from './connection.ts';
 import { RowGuard } from './guard.ts';
 import { openPostgres } from './index.ts';
+import { test } from '../../../test/time-limit.ts';
 
 const SERVER = process.env['ROWRIPPLE_TEST_PG'];
 const skip = SERVER ? false : 'set ROWRIPPLE_TEST_PG to the address of a throwaway Postgres server';

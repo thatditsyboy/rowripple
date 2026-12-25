@@ -58,6 +58,24 @@ export const sharedCases: Case[] = [
     },
   },
   {
+    name: 'parts of a composite key are not run together',
+    async run(t) {
+      await t.db.run("CREATE TABLE codes (a text NOT NULL, b text NOT NULL, v text, PRIMARY KEY (a, b)); INSERT INTO codes VALUES ('1', '23', 'x'), ('12', '3', 'x'), ('', '123', 'x')");
+      await observe(t, "UPDATE codes SET v = 'y' WHERE a = '12'", [changed('codes', { a: '12', b: '3', v: 'x' }, { a: '12', b: '3', v: 'y' })]);
+    },
+  },
+  {
+    name: 'a table replaced by one without a common column: all old rows removed, all new ones added',
+    async run(t) {
+      await t.db.run("CREATE TABLE goods (id integer PRIMARY KEY, label text); INSERT INTO goods VALUES (1, 'x'), (2, 'y'); CREATE TABLE next (code text, size integer); INSERT INTO next VALUES ('a', 7), ('b', 8)");
+      const { before, after } = await observe(t, 'ALTER TABLE goods RENAME TO old_goods; ALTER TABLE next RENAME TO goods', [
+        removed('goods', { id: '1', label: 'x' }), removed('goods', { id: '2', label: 'y' }), added('goods', { code: 'a', size: '7' }), added('goods', { code: 'b', size: '8' }),
+        removed('next', { code: 'a', size: '7' }), removed('next', { code: 'b', size: '8' }), added('old_goods', { id: '1', label: 'x' }), added('old_goods', { id: '2', label: 'y' }),
+      ]);
+      for (const [name, compare] of t.comparers) assert.ok(compare(before, after).notes.some((n) => /^\W*(public\.)?goods\b/.test(n) && /in common/.test(n)), `no note says that goods is another table now, with ${name}`);
+    },
+  },
+  {
     name: 'no primary key: whole rows, and duplicates are counted',
     async run(t) {
       await t.db.run("CREATE TABLE log (line text, code integer UNIQUE); INSERT INTO log VALUES ('same', NULL), ('same', NULL), ('same', NULL), ('b', 1)");

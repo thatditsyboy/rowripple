@@ -62,6 +62,14 @@ export const wrongReaders: Wrong[] = [
   { does: 'compares nothing in a table whose columns changed', compare: comparing((r, other) => ({ ...r, tables: r.tables.filter((t) => `${twin(t, other)?.columns}` === `${t.columns}`) })),
     caughtBy: { 'columns added, dropped and renamed between two readings': /wrong changes after a migration/ } },
   { does: 'does not say that a column was not compared', compare: (before, after) => ({ ...plainCompare(before, after), notes: [] }), caughtBy: { 'columns added, dropped and renamed between two readings': /no note says/ } },
+  { does: 'runs the parts of a key together', wrap: spoiled((r) => ({ ...r, tables: r.tables.map((t) => {
+    const seen = new Set(t.rows.map((row) => t.key.map((k) => row[t.columns.indexOf(k)]).join('')));
+    return seen.size === t.rows.length ? t : { ...t, key: [] };
+  }) })), caughtBy: { 'parts of a composite key are not run together': CHANGES } },
+  { does: 'lets the rows of two unlike tables cancel out by number', compare: (before, after) => {
+    const { changes, notes } = plainCompare(before, after);
+    return { notes, changes: changes.filter((c) => c.table.name !== 'goods') };
+  }, caughtBy: { 'a table replaced by one without a common column: all old rows removed, all new ones added': CHANGES } },
   { does: 'gives no column types', wrap: tables(({ types: _, ...t }) => t), caughtBy: { 'a changed column type is noted, even when every value reads the same': /no note says/ } },
   { does: 'notes the type of every column', compare: (before, after) => { const r = plainCompare(before, after); return { ...r, notes: [...r.notes, 'goods: the type of label changed.'] }; }, caughtBy: { 'a changed column type is noted, even when every value reads the same': /did not change/ } },
   { does: 'calls a table that is gone dropped', compare: (before, after) => { const r = plainCompare(before, after); return { ...r, notes: r.notes.map((n) => n.replace(/is no longer listed.*/, 'was dropped.')) }; },

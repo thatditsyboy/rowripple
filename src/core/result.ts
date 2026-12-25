@@ -186,6 +186,15 @@ export interface ReadOptions {
  */
 export interface Reader {
   read(options?: ReadOptions): Promise<Reading>;
+  /** Not every database has one. Without it, a session reads on request or on a timer. */
+  openSignal?(): Promise<ActivitySignal>;
+  close(): Promise<void>;
+}
+
+/** Tells only WHEN to read. What changed always comes from two full readings. */
+export interface ActivitySignal {
+  /** Differs from the look before if anything may have been committed. Fails if the connection is lost. */
+  look(): Promise<string>;
   close(): Promise<void>;
 }
 

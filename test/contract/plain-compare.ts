@@ -22,6 +22,11 @@ export const plainCompare: Comparer = (before, after) => {
 
 function compareTable(old: TableRows | undefined, now: TableRows | undefined, notes: string[]): Change[] {
   const { table, key, columns: all } = (now ?? old)!;
+  // A table without any column of the old one is another table.
+  if (old && now && old.columns.length + now.columns.length > 0 && !now.columns.some((c) => old.columns.includes(c))) {
+    notes.push(`${tableName(table)} has no column in common with the old table of that name. All rows are listed as removed or added.`);
+    return [...compareTable(old, { ...old, rows: [] }, []), ...compareTable({ ...now, rows: [] }, now, [])];
+  }
   const lone = old && now ? [...old.columns.filter((c) => !now.columns.includes(c)), ...now.columns.filter((c) => !old.columns.includes(c))] : [];
   if (lone.length > 0) notes.push(`${tableName(table)}: ${lone.join(', ')} was added or dropped, and not compared.`);
   if (old && !now) notes.push(`${tableName(table)} is no longer listed under this name (dropped, renamed or made a partition).`);

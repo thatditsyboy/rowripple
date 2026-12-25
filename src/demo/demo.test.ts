@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -8,7 +10,7 @@ import { createShop } from './index.ts';
 
 const ROWRIPPLE = 'http://127.0.0.1:1/secret/';
 
-async function openShop(t: TestContext): Promise<{ address: string; origin: string; count: (table: string) => number; stock: () => number }> {
+async function openShop(t: TestContext): Promise<{ address: string; origin: string; file: string; count: (table: string) => number; stock: () => number }> {
   const shop = createShop(sqlite);
   t.after(() => shop.close());
   const address = await shop.open(ROWRIPPLE);
@@ -16,7 +18,7 @@ async function openShop(t: TestContext): Promise<{ address: string; origin: stri
     const db = new sqlite.DatabaseSync(shop.file, { readOnly: true });
     try { return (db.prepare(sql).get() as { n: number }).n; } finally { db.close(); }
   };
-  return { address, origin: new URL(address).origin, count: (table) => ask(`SELECT count(*) AS n FROM ${table}`), stock: () => ask('SELECT quantity AS n FROM stock') };
+  return { file: shop.file, address, origin: new URL(address).origin, count: (table) => ask(`SELECT count(*) AS n FROM ${table}`), stock: () => ask('SELECT quantity AS n FROM stock') };
 }
 
 const tokenIn = (html: string): string => /name="token" value="([\w-]+)"/.exec(html)![1]!;
@@ -35,6 +37,17 @@ test('one order adds an order, an item and the same email twice, and takes one f
   assert.match(html, /<details>\s*<summary>What happened here\?/);
   assert.deepEqual([shop.count('orders'), shop.count('order_items'), shop.count('emails'), shop.stock()], [2, 2, 3, 11]);
   assert.equal(shop.count('(SELECT DISTINCT order_id, to_address, template FROM emails WHERE order_id = 1042)'), 1);
+});
+
+test('an order waits while another program reads the database', async (t) => {
+  const shop = await openShop(t);
+  const token = tokenIn(await (await fetch(shop.address)).text());
+  const reading = spawn(process.execPath, ['-e', `const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(process.argv[1], { readOnly: true }); db.exec('BEGIN; SELECT count(*) FROM orders');
+    db.prepare('SELECT * FROM orders').all(); console.log('reading');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500); db.close();`, shop.file], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await once(reading.stdout, 'data');
+  assert.match((await order(shop.address, token)).url, /thanks/);
 });
 
 test('a double click places one order', async (t) => {

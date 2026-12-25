@@ -1,7 +1,8 @@
 // Tests the contract itself: a right reader passes every case, and every wrong reader is caught.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { limits, runCase, type Case, type Db, type Open } from './harness.ts';
+import { limited } from './deadline.ts';
+import { CASE_LIMIT, limits, runCase, type Case, type Db, type Open } from './harness.ts';
 import { plainCompare } from './plain-compare.ts';
 import { freshPostgres, NO_SERVER, SERVER } from './postgres-db.ts';
 import { openSimplePostgres } from './simple-postgres.ts';
@@ -16,10 +17,10 @@ limits.read = 6_000;
 const comparers = new Map([['the test comparer', plainCompare]]);
 
 function selfCheck<D extends Db>(label: string, skip: string | false, fresh: () => Promise<D>, suite: Case<D>[], open: Open, wrong: Wrong[]): void {
-  for (const c of suite) test(`${label}: a right reader passes: ${c.name}`, { skip }, () => runCase(fresh, c, open, comparers));
+  for (const c of suite) test(`${label}: a right reader passes: ${c.name}`, { skip }, () => limited(c.name, CASE_LIMIT, () => runCase(fresh, c, open, comparers)));
 
   for (const w of wrong) {
-    test(`${label}: caught: a reader that ${w.does}`, { skip }, async () => {
+    test(`${label}: caught: a reader that ${w.does}`, { skip }, () => limited(w.does, 2 * CASE_LIMIT, async () => {
       for (const [name, message] of Object.entries(w.caughtBy)) {
         const c = suite.find((x) => x.name === name);
         assert.ok(c, `there is no case called "${name}"`);
@@ -27,7 +28,7 @@ function selfCheck<D extends Db>(label: string, skip: string | false, fresh: () 
         assert.ok(failure, `"${name}" did not notice it`);
         assert.match(failure.message, message, `"${name}" failed for another reason`);
       }
-    });
+    }));
   }
 
   test(`${label}: every case catches at least one wrong reader`, () => {

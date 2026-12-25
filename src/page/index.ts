@@ -2,9 +2,15 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Session } from '../session/index.ts';
-import { CONTENT_POLICY, pageHtml } from './html.ts';
+import { pageData, type AppLink, type PageData } from './data.ts';
+import { CONTENT_POLICY, pageHtml, partsOf, type Parts } from './html.ts';
 
-export interface Page { readonly address: string; close(): Promise<void> }
+export interface Page {
+  readonly address: string;
+  /** Shows a link to the app that is being watched, for example "Back to the demo shop". */
+  linkTo(name: string, address: string): void;
+  close(): Promise<void>;
+}
 
 const HEADERS = {
   'cache-control': 'no-store',
@@ -16,35 +22,76 @@ const HEADERS = {
   'x-content-type-options': 'nosniff',
 };
 
+const LARGEST_FORM = 10_000;
+
 /** Shows a session on a page that only this computer can open, and only with the secret in its address. */
 export async function startPage(session: Session): Promise<Page> {
   const secret = randomBytes(24).toString('base64url');
-  const steps = new Map([['POST check', session.checkNow], ['POST next', session.startNext]]);
   let host = '';
-  let error: string | null = null;
+  let app: AppLink | null = null;
+  const current = (): PageData => pageData(session.state(), app);
+  const steps = new Map<string | undefined, (table: string) => Promise<unknown>>([
+    ['check', session.checkNow], ['next', session.startNext],
+    ['mute', (table) => session.mute(table, true)], ['unmute', (table) => session.mute(table, false)],
+  ]);
 
   const answer = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const send = (status: number, body: string, extra: http.OutgoingHttpHeaders = {}): void => {
       res.writeHead(status, { ...HEADERS, 'content-type': 'text/plain; charset=utf-8', ...extra }).end(body);
     };
-    req.resume();
     if (!isOurs(req, host)) return send(403, 'Refused. Open the address that RowRipple printed.\n');
     const [, given = '', place, ...rest] = (req.url ?? '').split('/');
     if (!sameText(given, secret) || place === undefined || rest.length > 0) return send(404, 'Not found. Open the address that RowRipple printed.\n');
-    if (req.method === 'GET' && place === '') return send(200, pageHtml(session.state(), error), { 'content-type': 'text/html; charset=utf-8' });
-    const step = steps.get(`${req.method} ${place}`);
+    if (req.method === 'GET' && place === '') return send(200, pageHtml(current()), { 'content-type': 'text/html; charset=utf-8' });
+    if (req.method === 'GET' && place === 'events') return stream(session, current, res);
+    const step = req.method === 'POST' ? steps.get(place) : undefined;
     if (!step) return send(404, 'Not found.\n');
-    try { await step(); error = null; } catch (e) { error = e instanceof Error ? e.message : 'Something went wrong. Try again.'; }
+    const form = await formOf(req);
+    if (!form) return send(413, 'Too large.\n');
+    // A failure is part of the session's state, so the page shows it.
+    await step(form.get('table') ?? '').catch(() => {});
     send(303, '', { location: './' });
   };
 
-  const server = http.createServer((req, res) => void answer(req, res));
+  const server = http.createServer((req, res) => { answer(req, res).catch(() => res.destroy()); });
   await new Promise<void>((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
   host = `127.0.0.1:${(server.address() as AddressInfo).port}`;
   return {
     address: `http://${host}/${secret}/`,
+    linkTo(name, address) {
+      if (!/^https?:$/.test(new URL(address).protocol)) throw new Error('A link back to the app must be a web address.');
+      app = { name, address };
+    },
     close: () => new Promise((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
   };
+}
+
+/** Sends the parts of the page that differ from what this browser already has, whenever the session changes. */
+function stream(session: Session, current: () => PageData, res: http.ServerResponse): void {
+  res.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream; charset=utf-8' });
+  let sent: Partial<Parts> = {};
+  let waiting = false;
+  const send = (): void => {
+    waiting = false;
+    const parts = partsOf(current());
+    const news = Object.entries(parts).filter(([id, html]) => sent[id as keyof Parts] !== html);
+    sent = parts;
+    if (news.length > 0) res.write(`data: ${JSON.stringify(Object.fromEntries(news))}\n\n`);
+  };
+  // Several changes in one go make one message, and a slow browser gets only the latest state.
+  const soon = (): void => {
+    if (waiting) return;
+    waiting = true;
+    if (res.writableNeedDrain) res.once('drain', send); else setImmediate(send);
+  };
+  res.on('close', session.onChange(soon));
+  send();
+}
+
+async function formOf(req: http.IncomingMessage): Promise<URLSearchParams | undefined> {
+  let text = '';
+  for await (const chunk of req) { text += chunk; if (text.length > LARGEST_FORM) return undefined; }
+  return new URLSearchParams(text);
 }
 
 /** Host stops other names that point at this computer; Origin stops other websites from pressing buttons. */

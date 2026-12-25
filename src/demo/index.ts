@@ -32,7 +32,8 @@ const LARGEST_FORM = 1000;
 export function createShop(sqlite: { readonly DatabaseSync: typeof DatabaseSync }): Shop {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'rowripple-demo-'));
   const file = path.join(folder, 'shop.db');
-  const db = new sqlite.DatabaseSync(file);
+  // Waits while another program reads the file, instead of failing the order.
+  const db = new sqlite.DatabaseSync(file, { timeout: 2000 });
   fillShop(db);
   let server: http.Server | undefined;
   return {

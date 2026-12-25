@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { problems, tableId, tableName, type Change, type Compare, type Database, type Reader, type Reading, type ReadOptions, type Row, type TableRef, type TableRows } from '../../src/core/result.ts';
-import type { ActivitySignal } from '../../src/session/activity.ts';
+import type { ActivitySignal } from '../../src/core/result.ts';
 
 /** A reader as the live page uses it. `openSignal` is described in `src/session/activity.ts`. */
 export interface LiveReader extends Reader { openSignal(): Promise<ActivitySignal> }
@@ -20,6 +20,8 @@ export type Comparer = (before: Reading, after: Reading) => { readonly changes: 
 export const PASSWORD = 'planted-Pw-7731';
 /** Milliseconds. A read may take 10 seconds by the spec; past this it counts as hanging. */
 export const limits = { read: 15_000 };
+/** For one whole case, which may read several times. */
+export const CASE_LIMIT = 60_000;
 
 export interface Session { run(sql: string): Promise<void>; close(): Promise<void> }
 

@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import pg from 'pg';
+import { sqlite } from '../readers/sqlite/driver.ts';
+import { test } from '../../test/time-limit.ts';
 
 const SERVER = process.env['ROWRIPPLE_TEST_PG'];
 const skip = SERVER ? false : 'set ROWRIPPLE_TEST_PG to the address of a throwaway Postgres server';
@@ -10,7 +14,7 @@ const WATCH = path.join(import.meta.dirname, 'watch.ts');
 
 /** Runs `watch` in its own process, with the database written as an address only for this test. */
 function start(address: string) {
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { watch } = await import(process.argv[1]); const u = new URL(process.argv[2]); try { await watch({ kind: 'postgres', hosts: [u.hostname], port: Number(u.port || 5432), user: u.username, database: u.pathname.slice(1), password: () => decodeURIComponent(u.password), ssl: false }); console.log('stopped'); } catch (e) { console.error(e.message); process.exitCode = 1; }`, WATCH, address]);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { fileURLToPath } = await import('node:url'); const { watch } = await import(process.argv[1]); const u = new URL(process.argv[2]); try { await watch(u.protocol === 'file:' ? { kind: 'sqlite', file: fileURLToPath(u) } : { kind: 'postgres', hosts: [u.hostname], port: Number(u.port || 5432), user: u.username, database: u.pathname.slice(1), password: () => decodeURIComponent(u.password), ssl: false }); console.log('stopped'); } catch (e) { console.error(e.message); process.exitCode = 1; }`, WATCH, address]);
   let out = '', err = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { err += d; });
@@ -35,10 +39,12 @@ test('from the command to the changed row, then a clean stop', { skip }, async (
     await sql.connect();
     await sql.query('CREATE TABLE orders(id int PRIMARY KEY, status text)');
     const run = start(url.href);
-    const page = (await run.until(/Ready\. Open (\S+)/))[1]!;
+    const page = (await run.until(/Open (\S+)/))[1]!;
+    await run.until(/Ready\. Click something/);
     await sql.query("INSERT INTO orders VALUES (42, 'pending')");
-    const answer = await fetch(`${page}check`, { method: 'POST', headers: { origin: new URL(page).origin } });
-    const html = await answer.text();
+    // Nothing is pressed: the row must show by itself.
+    let html = '';
+    for (let i = 0; i < 100 && !html.includes('1 row changed'); i++) { await new Promise((r) => setTimeout(r, 100)); html = await (await fetch(page)).text(); }
     assert.match(html, /1 row changed in 1 table/); assert.match(html, /pending/);
     run.child.kill('SIGINT');
     const { code, out, err } = await run.ended;
@@ -50,9 +56,28 @@ test('from the command to the changed row, then a clean stop', { skip }, async (
     const early = start(url.href);
     await early.until(/Getting ready/);
     early.child.kill('SIGINT');
-    assert.deepEqual(await early.ended, { code: 0, out: "Getting ready. Don't click in your app yet.\nstopped\n", err: '' });
+    const stopped = await early.ended;
+    assert.deepEqual([stopped.code, stopped.err], [0, '']); assert.match(stopped.out, /Open \S+\nstopped\n$/);
     await sql.query('ROLLBACK');
   } finally { await sql.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); }
+});
+
+test('a SQLite file: the changed row shows by itself, and nothing stays beside the file', async (t) => {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'rowripple-watch-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const file = path.join(folder, 'shop.db');
+  const app = (sql: string): void => { const db = new (sqlite().DatabaseSync)(file); db.exec(sql); db.close(); };
+  app('CREATE TABLE orders(id INTEGER PRIMARY KEY, status TEXT)');
+  const run = start(pathToFileURL(file).href);
+  const page = (await run.until(/Open (\S+)/))[1]!;
+  await run.until(/Ready\. Click something/);
+  app("INSERT INTO orders VALUES (42, 'pending')");
+  let html = '';
+  for (let i = 0; i < 100 && !html.includes('1 row changed'); i++) { await new Promise((r) => setTimeout(r, 100)); html = await (await fetch(page)).text(); }
+  assert.match(html, /1 row changed in 1 table/); assert.match(html, /pending/);
+  run.child.kill('SIGINT');
+  const { code, err } = await run.ended;
+  assert.deepEqual([code, err, readdirSync(folder)], [0, '', ['shop.db']]);
 });
 
 test('a database that is not there gives one plain sentence', async () => {
