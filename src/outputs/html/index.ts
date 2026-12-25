@@ -24,7 +24,7 @@ const list = (items: readonly string[]): string => (items.length < 2 ? items.joi
 const HIDDEN = '<span class="hidden">hidden</span>';
 const KINDS = { added: '+ added', changed: '~ changed', removed: '- removed' } as const;
 
-interface Group { readonly table: SavedTable; readonly rows: readonly SavedRow[]; readonly pointsTo: readonly SavedTable[]; readonly pointedBy: number }
+interface Group { readonly table: SavedTable; readonly rows: readonly SavedRow[]; readonly background: boolean; readonly pointsTo: readonly SavedTable[]; readonly pointedBy: number }
 
 /**
  * One file for somebody who has never heard of RowRipple. It loads nothing and runs nothing.
@@ -38,7 +38,18 @@ export function reportHtml(report: SavedResult): string {
   const shown = groups.flatMap(({ table, rows }) => [...new Set(rows.flatMap((r) => r.columns.filter(isShown).map((c) => c.column)))].map((c) => name(`${nameOf(table)}.${c}`)));
   const changed = new Set(place.keys());
   const same = report.checked.filter((t) => !changed.has(idOf(t)));
-  const title = report.rows.length === 0 ? 'No rows changed in the tables that were checked' : `${count(report.rows.length, 'row')} changed in ${count(groups.length, 'table')} during one action`;
+  const own = groups.filter((g) => !g.background);
+  const other = groups.filter((g) => g.background);
+  const details = (some: readonly Group[]): string => {
+    const ids = new Set(some.map((g) => idOf(g.table)));
+    return `${some.map((g) => tableHtml(g, place.get(idOf(g.table))!, link)).join('\n')}
+${report.unmatched.filter((u) => ids.has(idOf(u.table))).map((u) => `<p class="box">${text(u.message)}</p>`).join('')}`;
+  };
+  const findings = (some: readonly Group[]): string => {
+    const ids = new Set(some.map((g) => idOf(g.table)));
+    return report.findings.filter((f) => ids.has(idOf(f.table))).map((f) => `<div class="box look"><p><b>Look here:</b> ${text(f.message)} <a href="#${place.get(idOf(f.table))}">See the rows</a></p></div>`).join('');
+  };
+  const title = headline(own, other);
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -47,16 +58,20 @@ export function reportHtml(report: SavedResult): string {
 <title>${title}</title><style>${REPORT_STYLE}</style></head><body><main>
 <h1>${title}</h1>
 <p class="lead">This report compares an app's database just before and just after one action, such as pressing a button. It shows which rows were different afterwards.</p>
-<p class="lead">${shown.length === 0 ? '<strong>All values are hidden.</strong> You see which tables and columns were touched, but not what is in them.'
+${own.length === 0 || other.length === 0 ? '' : `<p class="lead">Not counted here: ${count(rowsIn(other), 'row')} in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action. <a href="#already">They are listed apart.</a></p>
+`}<p class="lead">${shown.length === 0 ? '<strong>All values are hidden.</strong> You see which tables and columns were touched, but not what is in them.'
     : `<strong>Values are shown in ${count(shown.length, 'column')}:</strong> ${list(shown)}. All others are hidden.`}</p>
-${report.findings.map((f) => `<div class="box look"><p><b>Look here:</b> ${text(f.message)} <a href="#${place.get(idOf(f.table))}">See the rows</a></p></div>`).join('')}
-${report.rows.length === 0 ? '' : `<h2>In short</h2>
-${shortly(groups, link)}
-<h2>How to read the details</h2>
-<dl class="words"><dt><span class="kind added">+ added</span></dt><dd>The row was not there before.</dd><dt><span class="kind changed">~ changed</span></dt><dd>The row was there. Only the columns that changed are listed, and the key that identifies the row.</dd><dt><span class="kind removed">- removed</span></dt><dd>The row is gone.</dd><dt>${HIDDEN}</dt><dd>There is a value. The person who saved this report did not choose to show it.</dd><dt>empty</dt><dd>The database holds no value there (NULL).</dd></dl>
-<h2>Details</h2>
-${groups.map((g) => tableHtml(g, place.get(idOf(g.table))!, link)).join('\n')}`}
-${report.unmatched.map((u) => `<p class="box">${text(u.message)}</p>`).join('')}
+${findings(own)}
+${own.length === 0 ? '' : `<h2>In short</h2>
+${shortly(own, link)}`}
+${groups.length === 0 ? '' : `<h2>How to read the details</h2>
+<dl class="words"><dt><span class="kind added">+ added</span></dt><dd>The row was not there before.</dd><dt><span class="kind changed">~ changed</span></dt><dd>The row was there. Only the columns that changed are listed, and the key that identifies the row.</dd><dt><span class="kind removed">- removed</span></dt><dd>The row is gone.</dd><dt>${HIDDEN}</dt><dd>There is a value. The person who saved this report did not choose to show it.</dd><dt>empty</dt><dd>The database holds no value there (NULL).</dd></dl>`}
+${own.length === 0 ? '' : `<h2>Details</h2>
+${details(own)}`}
+${other.length === 0 ? '' : `<h2 id="already">Already changing before the action</h2>
+<p>${other.length === 1 ? 'This table' : 'These tables'} also changed before the action, so the rows below may have nothing to do with the action.</p>
+${findings(other)}
+${details(other)}`}
 <h2>What was checked</h2>
 ${report.notChecked.length === 0 ? '<p>Every table was checked.</p>' : `<p><strong>${count(report.notChecked.length, 'table')} could not be compared.</strong> Whether anything changed there is not known:</p><ul>${report.notChecked.map((n) => `<li>${name(nameOf(n.table))}: ${text(n.reason)}</li>`).join('')}</ul>`}
 ${same.length === 0 ? '' : `<details class="box"><summary>${count(same.length, 'table')} ${same.length === 1 ? 'was' : 'were'} checked and did not change</summary><p>${same.map((t) => name(nameOf(t))).join(', ')}</p></details>`}
@@ -67,6 +82,15 @@ ${report.views.length === 0 ? '' : `<details class="box"><summary>${count(report
 <p class="foot">Made with RowRipple, a tool that shows which database rows an action changes.</p>
 </main></body></html>
 `;
+}
+
+const rowsIn = (groups: readonly Group[]): number => groups.reduce((n, g) => n + g.rows.length, 0);
+
+/** Holds no names, because it is also the title of the browser tab. */
+function headline(own: readonly Group[], other: readonly Group[]): string {
+  if (own.length > 0) return `${count(rowsIn(own), 'row')} changed in ${count(own.length, 'table')} during one action`;
+  if (other.length === 0) return 'No rows changed in the tables that were checked';
+  return `${count(rowsIn(other), 'row')} changed, only in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action`;
 }
 
 function tableHtml({ table, rows, pointsTo, pointedBy }: Group, id: string, link: (t: SavedTable) => string): string {
@@ -143,7 +167,10 @@ function cell(c: SavedCell): string {
 /** The changed tables, as [schema, name] in JSON, in the order of the report. The first one has the id t1 there. */
 export const tableOrder = (report: SavedResult): string[] => groupRows(report).map((g) => idOf(g.table));
 
-/** The table that most others refer to comes first, then its neighbours. Tables without a link come last. */
+/**
+ * The table that most others refer to comes first, then its neighbours. Tables without a link come
+ * after them, and tables that were already changing before the action come last.
+ */
 function groupRows({ rows, links }: SavedResult): Group[] {
   const tables = new Map(rows.map((r) => [idOf(r.table), r.table]));
   const joined = (links as readonly SavedLink[]).map((l) => [idOf(l.from), idOf(l.to)] as const).filter(([from, to]) => from !== to);
@@ -157,7 +184,8 @@ function groupRows({ rows, links }: SavedResult): Group[] {
     const next = last ? waiting.findIndex((w) => last.from.has(w.id) || last.to.has(w.id)) : 0;
     order.push(...waiting.splice(next, 1));
   }
-  return order.map(({ id, from, to }) => ({
-    table: tables.get(id)!, rows: rows.filter((r) => idOf(r.table) === id), pointedBy: from.size, pointsTo: [...to].map((t) => tables.get(t)!),
-  }));
+  return order.map(({ id, from, to }) => {
+    const own = rows.filter((r) => idOf(r.table) === id);
+    return { table: tables.get(id)!, rows: own, background: own[0]!.background, pointedBy: from.size, pointsTo: [...to].map((t) => tables.get(t)!) };
+  }).sort((a, b) => Number(a.background) - Number(b.background));
 }

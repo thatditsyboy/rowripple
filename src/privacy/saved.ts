@@ -35,6 +35,8 @@ export interface SavedRow {
   /** Such as "orders row 1". The numbers follow a random order, never the order in the database. */
   readonly label: string;
   readonly kind: 'added' | 'removed' | 'changed';
+  /** True if the table was already changing before the action. It says nothing about this row or when that was. */
+  readonly background: boolean;
   /** Every column of an added or removed row. For a changed row, only its key and what changed. */
   readonly columns: readonly SavedColumn[];
 }

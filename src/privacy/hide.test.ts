@@ -92,6 +92,21 @@ test('names, kinds, missing or set, reasons and findings are kept', () => {
   assert.equal(saved.notesLeftOut, false);
 });
 
+test('rows of tables that were already changing are marked, and nothing else is said about it', () => {
+  const marks = (report: SavedResult) => report.rows.map((r) => [r.label, r.background]);
+  // The second did not change this time, the third only shares a name.
+  const draft = prepareSave(shopResult, [t('emails'), t('products'), t('stock', 'other')]);
+  assert.deepEqual(marks(draft.preview([]).report), [['emails row 1', true], ['emails row 2', true], ['orders row 1', false], ['stock row 1', false]]);
+  assert.ok(save(shopResult).rows.every((r) => !r.background));
+  const unmarked = (report: SavedResult): unknown => ({ ...report, rows: report.rows.map((r) => ({ ...r, background: false })) });
+  assert.deepEqual(unmarked(draft.preview([]).report), unmarked(save(shopResult)));
+});
+
+test('a table left out by choice is explained in the words of the button', () => {
+  const [entry] = save({ ...shopResult, notChecked: [{ table: t('jobs'), code: 'muted', reason: 'x' }] }).notChecked;
+  assert.equal(entry!.reason, 'The person who made this report chose to stop checking it.');
+});
+
 test('missing, empty and absent are told apart', () => {
   const change: Change = { table: t('orders'), kind: 'changed', key: null, before: { a: null, b: '' }, after: { a: '', b: null, constructor: 'x' }, changedColumns: ['a', 'b', 'constructor'] };
   const states = save({ ...shopResult, changes: [change], findings: [] }).rows[0]!.columns.map((c) => [c.before.state, c.after.state]);
@@ -345,7 +360,7 @@ test('500 random results: only ticked values appear, and all of them do', () => 
   each(500, (r, seed) => {
     const { result, secrets } = randomResult(r);
     assert.deepEqual(problems(result, []), []);
-    const draft = prepareSave(result);
+    const draft = prepareSave(result, result.checked.slice(1).map((c) => c.table));
     assertAbsent(draft.preview([]).report, secrets, `seed ${seed}: `);
     assertNothingLost(result, draft.preview([]).report);
 

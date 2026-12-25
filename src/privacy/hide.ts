@@ -29,14 +29,18 @@ const REASONS: Record<NotCheckedCode, string> = {
   'no-permission': 'The database user may not read it.',
   'too-large': 'It is too large.',
   'too-slow': 'Reading it took too long.',
-  muted: 'It was muted by the person who made this report.',
+  muted: 'The person who made this report chose to stop checking it.',
   'other-database': 'Its rows are in another database.',
   unsupported: 'RowRipple cannot read this kind of table.',
   failed: 'Reading it failed.',
 };
 
-/** Call once when the save screen opens. Row labels then stay the same while columns are ticked. */
-export function prepareSave(result: Result): SaveDraft {
+/**
+ * Call once when the save screen opens. Row labels then stay the same while columns are ticked.
+ * `background` has the tables that changed before the action too. Their rows get a mark.
+ */
+export function prepareSave(result: Result, background: readonly TableRef[] = []): SaveDraft {
+  const wasChanging = new Set(background.map(tableId));
   const nameTable = tableNamer(result);
   const nameColumn = standIns('column');
   const byName = (a: TableRef, b: TableRef): number => compareText(tableName(nameTable(a)), tableName(nameTable(b)));
@@ -88,7 +92,7 @@ export function prepareSave(result: Result): SaveDraft {
       const show = new Set(ticked.map(choiceId));
       if ([...show].some((id) => !offered.has(id))) throw new Error('A ticked column is not part of this result. Open the save screen again and choose from its list.');
       const rows: SavedRow[] = labelled.map(({ change, label }) => ({
-        table: nameTable(change.table), label, kind: change.kind,
+        table: nameTable(change.table), label, kind: change.kind, background: wasChanging.has(tableId(change.table)),
         columns: columnsOf(change).map((column): SavedColumn => {
           const shown = show.has(choiceId({ table: change.table, column }));
           return {

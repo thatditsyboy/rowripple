@@ -66,6 +66,14 @@ test('ticking a linked column warns on the screen, and the file does not hold th
   assert.doesNotMatch(framed(screens, second), /give away/);
 });
 
+test('tables that were already changing come last in the list, with the place they have in the file', () => {
+  const screens = saveScreens();
+  const screen = screens.open(prepareSave(shopResult, [t('orders')]), null);
+  const places = [...screen.body.matchAll(/data-place="(t\d)"[^>]*><summary><span class="name"><bdi>(\w+)/g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(places, [['t1', 'emails'], ['t2', 'stock'], ['t3', 'orders']]);
+  for (const [place, table] of places) assert.match(framed(screens, screen), new RegExp(`id="${place}"><header><h3><span class="name"><bdi>${table}<`));
+});
+
 test('large results start folded, except the first table and those with a finding', () => {
   const wide = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`c${i}`, 'x']));
   const result = { ...shopResult, changes: [...shopResult.changes, ...['z1', 'z2'].map((name) => ({ table: t(name), kind: 'added', key: null, before: null, after: wide }) as const)] };

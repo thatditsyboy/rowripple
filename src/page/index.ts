@@ -55,7 +55,9 @@ export async function startPage(session: Session): Promise<Page> {
     const reply = ({ status, headers, body }: Answer): void => send(status, body, headers);
     if (req.method === 'GET' && place === 'save') {
       const { action } = session.state();
-      return action === null ? send(303, '', { location: './' }) : reply(saving.open(prepareSave(action.result), remarkOn(action)));
+      if (action === null) return send(303, '', { location: './' });
+      const background = action.result.changes.filter((_, i) => action.background[i]).map((c) => c.table);
+      return reply(saving.open(prepareSave(action.result, background), remarkOn(action)));
     }
     if (req.method === 'GET' && place.startsWith('preview-')) return reply(saving.preview(place.slice('preview-'.length)));
     const step = req.method === 'POST' ? steps.get(place) : undefined;

@@ -9,6 +9,7 @@ const file = (result: Result, ...shown: string[]): string => {
   const draft = prepareSave(result);
   return reportHtml(draft.preview(draft.columns.filter((c) => shown.includes(`${c.table.name}.${c.column}`))).report);
 };
+const inBackground = (result: Result, ...tables: string[]): string => reportHtml(prepareSave(result, tables.map((name) => t(name))).preview([]).report);
 const only = (changes: Change[], part: Partial<Result> = {}): Result => ({ ...shopResult, changes, findings: [], links: [], ...part });
 const added = (table: string, after: Record<string, Value>): Change => ({ table: t(table), kind: 'added', key: { id: after['id'] ?? null }, before: null, after });
 const plain = (html: string): string => html.replace(/<style>[^]*?<\/style>|<[^>]*>/g, ' ').replace(/\s+/g, ' ');
@@ -73,6 +74,35 @@ test('with everything hidden it still says what was touched, in the order of the
   assert.match(page, /quantity hidden → new value Key, not changed and hidden: product_id/);
   assert.match(page, /1 table was checked and did not change products/);
   assert.deepEqual(tableOrder(prepareSave(shopResult).preview([]).report).map((id) => JSON.parse(id)[1]), ['orders', 'emails', 'stock']);
+});
+
+test('tables that were already changing are counted and listed apart', () => {
+  const html = inBackground(shopResult, 'emails', 'products');
+  const [above, below] = plain(html).split(' Already changing before the action ') as [string, string];
+  assert.match(above, /^ *2 rows changed in 2 tables during one action 2 rows changed in 2 tables during one action /);
+  assert.match(above, /Not counted here: 2 rows in 1 table that was already changing before the action\. They are listed apart\./);
+  assert.match(above, /In short \+ added orders ~ changed stock : quantity How to read/);
+  assert.doesNotMatch(above, /emails|Look here/);
+  assert.match(below, /^This table also changed before the action, so the rows below may have nothing to do with the action\. Look here: emails got 2 rows.*emails \+ 2 rows added/);
+  assert.match(below, /1 table was checked and did not change products /);
+  assert.doesNotMatch(below.split('What was checked')[0]!, /orders row|stock/);
+  for (const [, to] of html.matchAll(/href="#([^"]*)"/g)) assert.equal(html.split(`id="${to}"`).length, 2, to);
+  assert.deepEqual([...html.matchAll(/<section class="table" id="(t\d)"><header><h3><span class="name"><bdi>(\w+)/g)].map((m) => m[1]! + m[2]!), ['t1orders', 't2stock', 't3emails']);
+  assert.doesNotMatch(plain(file(shopResult)), /already changing/i);
+});
+
+test('if only tables that were already changing changed, the headline says so', () => {
+  const page = plain(inBackground(shopResult, 'emails', 'orders', 'stock'));
+  assert.match(page, /4 rows changed, only in 3 tables that were already changing before the action/);
+  assert.doesNotMatch(page, /Not counted here|In short| Details /);
+  assert.match(page, /How to read the details.*These tables also changed before the action/);
+  assert.match(plain(inBackground(only([shopResult.changes[1]!]), 'stock')), /1 row changed, only in 1 table that was already changing/);
+});
+
+test('a note about a table without a key stays with its rows', () => {
+  const edit: Change[] = [{ table: t('jobs'), kind: 'removed', key: null, before: { x: 'a' }, after: null }, { table: t('jobs'), kind: 'added', key: null, before: null, after: { x: 'b' } }];
+  assert.match(plain(inBackground(only([...edit, shopResult.changes[0]!]), 'jobs')), /Already changing before the action .*Rows of jobs could not be matched/);
+  assert.match(plain(file(only(edit))), /Details .*Rows of jobs could not be matched/);
 });
 
 test('changes to and from an empty value, and removed rows, are told apart', () => {

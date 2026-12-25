@@ -238,6 +238,7 @@ test('a report is saved from the live page, with its own strict headers', async 
     const frame = await request(`${page.address}preview-${preview}`);
     const file = await request(`${page.address}file`, { method: 'POST', headers }, `screen=${id}&preview=${preview}`);
     assert.equal(file.body, frame.body);
+    assert.match(file.body, /<h2 id="already">Already changing before the action<\/h2>[^]*orders/);
     assert.match(String(file.headers['content-disposition']), /^attachment; filename="rowripple-report\.html"$/);
     for (const answer of [screen, frame, file]) {
       assert.match(String(answer.headers['content-security-policy']), /^default-src 'none'; style-src 'sha256-/);
