@@ -26,6 +26,8 @@ export interface NotChecked {
 export interface TableRows {
   readonly table: TableRef;
   readonly columns: readonly string[];
+  /** Each column's type as the database names it, in the order of `columns`. A changed type gets a note. */
+  readonly types?: readonly string[];
   /** Primary key columns in key order. Empty when the table has none. */
   readonly key: readonly string[];
   /** One entry per row, in the order of `columns`. */
