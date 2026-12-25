@@ -1,4 +1,5 @@
-import { FORMAT, tableId, tableName, type Change, type Compare, type Link, type NotChecked, type Reading, type Row, type TableRef, type TableRows, type Value } from './result.ts';
+import { findSameRowAddedTwice } from './findings.ts';
+import { FORMAT, tableId, tableName, type Change, type Compare, type Link, type NotChecked, type Reading, type Result, type Row, type TableRef, type TableRows, type Value } from './result.ts';
 
 type Cells = readonly Value[];
 interface Differences { readonly removed: Cells[]; readonly changed: [before: Cells, after: Cells][]; readonly added: Cells[] }
@@ -29,11 +30,12 @@ export const compare: Compare = (before, after) => {
 
   const views = new Map([...before.views, ...after.views].map((v) => [tableId(v), v]));
   for (const id of [...left.keys(), ...right.keys(), ...notChecked.keys()]) views.delete(id);
-  return {
+  const result: Result = {
     format: FORMAT, database: after.database, from: before.at, to: after.at,
     checked, notChecked: [...notChecked.values()], views: [...views.values()],
     changes, links: mergeLinks([...before.links, ...after.links]), findings: [], notes: [...new Set(notes)],
   };
+  return { ...result, findings: findSameRowAddedTwice(result) };
 };
 
 const byId = <T extends { readonly table: TableRef }>(items: readonly T[]): Map<string, T> => new Map(items.map((i) => [tableId(i.table), i]));

@@ -140,3 +140,10 @@ test('random tables: the changes turn the first reading into the second, and no 
   }
   assert.ok(seen > 5000);
 });
+
+test('the result says when the same row was added twice', () => {
+  const emails = (rows: (string | null)[][]): Reading => ({ database: 'postgres', at: 1, notChecked: [], links: [], views: [], notes: [], tables: [{ table: { schema: 'public', name: 'emails' }, columns: ['id', 'order_id', 'template'], key: ['id'], rows }] });
+  const found = compare(emails([]), emails([['1', '42', 'confirmed'], ['2', '42', 'confirmed']])).findings;
+  assert.deepEqual(found.map((f) => [f.rule, f.table.name, f.changes]), [['same-row-added-twice', 'emails', [0, 1]]]);
+  assert.deepEqual(compare(emails([]), emails([['1', '42', 'confirmed'], ['2', '43', 'confirmed']])).findings, []);
+});
