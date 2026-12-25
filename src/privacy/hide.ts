@@ -37,10 +37,12 @@ const REASONS: Record<NotCheckedCode, string> = {
 
 /**
  * Call once when the save screen opens. Row labels then stay the same while columns are ticked.
- * `background` has the tables that changed before the action too. Their rows get a mark.
+ * `background` has the tables that changed before the action too, and `late` says for each of
+ * `result.changes` whether it came after the first ones. Such rows get a mark.
  */
-export function prepareSave(result: Result, background: readonly TableRef[] = []): SaveDraft {
+export function prepareSave(result: Result, background: readonly TableRef[] = [], late: readonly boolean[] = []): SaveDraft {
   const wasChanging = new Set(background.map(tableId));
+  const cameLate = new Set(result.changes.filter((_, i) => late[i]));
   const nameTable = tableNamer(result);
   const nameColumn = standIns('column');
   const byName = (a: TableRef, b: TableRef): number => compareText(tableName(nameTable(a)), tableName(nameTable(b)));
@@ -92,7 +94,7 @@ export function prepareSave(result: Result, background: readonly TableRef[] = []
       const show = new Set(ticked.map(choiceId));
       if ([...show].some((id) => !offered.has(id))) throw new Error('A ticked column is not part of this result. Open the save screen again and choose from its list.');
       const rows: SavedRow[] = labelled.map(({ change, label }) => ({
-        table: nameTable(change.table), label, kind: change.kind, background: wasChanging.has(tableId(change.table)),
+        table: nameTable(change.table), label, kind: change.kind, background: wasChanging.has(tableId(change.table)), late: cameLate.has(change),
         columns: columnsOf(change).map((column): SavedColumn => {
           const shown = show.has(choiceId({ table: change.table, column }));
           return {

@@ -69,6 +69,25 @@ test('it says what was touched, what to look at, what was not checked, and its l
   assert.match(plain(copy(only([]))), /^No rows changed in the tables that were checked 1 table could/);
 });
 
+test('if nothing could be checked, the headline says so and why', () => {
+  const text = copy(only([], { checked: [] }));
+  assert.match(plain(text), /^Nothing could be checked This report can't say whether anything changed\. The reason: Some rows may be hidden from the database user\. 1 table could/);
+  assert.doesNotMatch(plain(text), /No rows changed/);
+  assert.match(plain(copy(only([], { checked: [], notChecked: [] }))), /^The database had no tables to check Limits/);
+  assertHarmless(text);
+});
+
+test('rows that arrived later are marked, without a time', () => {
+  const draft = prepareSave(shopResult, [], [false, true, false, false]);
+  const { report } = draft.preview(draft.columns.filter((c) => c.column === 'quantity'));
+  const text = pullRequestText(report, ['orders', 'emails', 'stock'].map((name) => JSON.stringify(['public', name])));
+  assert.match(plain(text), /1 row arrived later than the first changes\. It may belong to the action/);
+  assert.match(plain(text), /stock ~ 1 row changed\/ 1 arrived later quantity/);
+  assert.match(plain(text), /stock row 1 arrived later quantity 12 11/);
+  assert.equal(text.match(/arrived later/g)!.length, 3);
+  assertHarmless(text);
+});
+
 test('tables that were already changing stand apart', () => {
   const [above, below] = plain(copy(shopResult, ['emails.template'], ['emails'])).split(' Already changing before the action ') as [string, string];
   assert.match(above, /^2 rows changed in 2 tables during one action Not counted here: 2 rows in 1 table that was already changing before the action\./);

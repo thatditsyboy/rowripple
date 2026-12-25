@@ -1,4 +1,4 @@
-import { assertSaved, tableName, type SavedCell, type SavedColumn, type SavedFinding, type SavedResult, type SavedRow, type SavedTable, type SavedUnmatched } from '../../privacy/index.ts';
+import { aboutLateRows, assertSaved, headlineOf, tableName, whyNothingChecked, type SavedCell, type SavedColumn, type SavedFinding, type SavedResult, type SavedRow, type SavedTable, type SavedUnmatched } from '../../privacy/index.ts';
 
 /** GitHub accepts 65,536 characters in one comment. The rest is room for the author's own words. */
 export const LARGEST_COPY = 60_000;
@@ -27,8 +27,12 @@ export function pullRequestText(report: SavedResult, order: readonly string[]): 
   const own = tables.filter(([row]) => !row!.background);
   const other = tables.filter(([row]) => row!.background);
   const shown = tables.flatMap((rows) => [...new Set(rows.flatMap((r) => r.columns.filter(isShown).map((c) => c.column)))].map((c) => code(`${nameOf(rows[0]!.table)}.${c}`)));
+  const nothing = whyNothingChecked(report);
+  const late = aboutLateRows(report);
   const lines = [
-    `<h3>${headline(own, other)}</h3>`,
+    `<h3>${headlineOf(report)}</h3>`,
+    nothing === null ? '' : `<p><strong>${nothing}</strong></p>`,
+    late === null ? '' : `<p>${late}</p>`,
     own.length === 0 || other.length === 0 ? '' : `<p>Not counted here: ${count(other.flat().length, 'row')} in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action.</p>`,
     report.rows.length === 0 ? '' : shown.length === 0 ? '<p>All values are hidden.</p>' : `<p>Values are shown from ${someOf(shown, MOST_NAMES, 'column')}. All others are hidden.</p>`,
     part(report, own, 30_000),
@@ -42,13 +46,6 @@ export function pullRequestText(report: SavedResult, order: readonly string[]): 
 }
 
 type Rows = readonly SavedRow[];
-
-/** The same words as in the HTML report. */
-function headline(own: readonly Rows[], other: readonly Rows[]): string {
-  if (own.length > 0) return `${count(own.flat().length, 'row')} changed in ${count(own.length, 'table')} during one action`;
-  if (other.length === 0) return 'No rows changed in the tables that were checked';
-  return `${count(other.flat().length, 'row')} changed, only in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action`;
-}
 
 /** `room` is how many bytes the part may take, shared out so that each kind of thing gets some. */
 function part(report: SavedResult, tables: readonly Rows[], room: number): string {
@@ -65,7 +62,7 @@ function part(report: SavedResult, tables: readonly Rows[], room: number): strin
     ...fit(findings, finding, room * 0.06, (n) => `<p>${count(n, 'more finding')} left out of this copy.</p>`),
     ...tableOf(['Table', 'What happened', 'Columns that changed'], tables, tables.length, touched, room * 0.3, 'table'),
     ...tableOf(['Row', 'Column', 'Before', 'After'], valuesIn(tables), values, ([row, { column, before, after }]) =>
-      `<tr><td>${code(row)}</td><td>${code(column)}</td><td>${cell(before)}</td><td>${cell(after)}</td></tr>`, room * 0.55, 'value'),
+      `<tr><td>${code(row.label)}${row.late ? ' <em>arrived later</em>' : ''}</td><td>${code(column)}</td><td>${cell(before)}</td><td>${cell(after)}</td></tr>`, room * 0.55, 'value'),
     ...fit(unmatched, noKey, room * 0.06, (n) => `<p>The same is true for ${count(n, 'more table')}.</p>`),
   ].join('\n');
 }
@@ -74,19 +71,21 @@ const SIGNS = { added: '+', changed: '~', removed: '-' } as const;
 
 function touched(rows: Rows): string {
   const kinds = (['added', 'changed', 'removed'] as const).map((kind) => ({ kind, n: rows.filter((r) => r.kind === kind).length })).filter(({ n }) => n > 0);
+  const late = rows.filter((r) => r.late).length;
   const columns = [...new Set(rows.flatMap((r) => (r.kind === 'changed' ? r.columns.filter((c) => c.changed).map((c) => c.column) : [])))];
-  return `<tr><td>${code(nameOf(rows[0]!.table))}</td><td>${kinds.map(({ kind, n }) => `${SIGNS[kind]} ${count(n, 'row')} ${kind}`).join('<br>')}</td><td>${
+  return `<tr><td>${code(nameOf(rows[0]!.table))}</td><td>${kinds.map(({ kind, n }) => `${SIGNS[kind]} ${count(n, 'row')} ${kind}`).join('<br>')}${late === 0 ? '' : `<br><em>${late.toLocaleString('en')} arrived later</em>`}</td><td>${
     columns.length === 0 ? '' : someOf(columns.map((c) => code(c)), MOST_COLUMNS, 'column')}</td></tr>`;
 }
 
 const isShown = (c: SavedColumn): boolean => c.before.state === 'shown' || c.after.state === 'shown';
 
 /** One by one, because there can be a million and only the first ones are written. */
-function* valuesIn(tables: readonly Rows[]): Generator<readonly [row: string, column: SavedColumn]> {
-  for (const rows of tables) for (const { label, columns } of rows) for (const column of columns) if (isShown(column)) yield [label, column];
+function* valuesIn(tables: readonly Rows[]): Generator<readonly [row: SavedRow, column: SavedColumn]> {
+  for (const rows of tables) for (const row of rows) for (const column of row.columns) if (isShown(column)) yield [row, column];
 }
 
-function notChecked({ notChecked: all }: SavedResult): string {
+function notChecked({ checked, notChecked: all }: SavedResult): string {
+  if (checked.length + all.length === 0) return '';
   if (all.length === 0) return '<p>Every table was checked.</p>';
   // The reasons are fixed sentences of the privacy part, without a name or a value.
   const items = fit(all, (n) => `<li>${code(nameOf(n.table))}: ${n.reason}</li>`, 5000, (n) => `<li>${count(n, 'more table')}, left out of this copy.</li>`);

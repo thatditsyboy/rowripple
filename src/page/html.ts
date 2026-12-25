@@ -86,10 +86,12 @@ const keyHtml = ({ key: columns }: Change): string => (columns === null ? '<span
 function allColumns(change: Change): string {
   if (change.kind !== 'changed') return columnList(Object.entries(change.after ?? change.before));
   const { before, after, changedColumns } = change;
-  const same = Object.entries(after).filter(([c]) => !changedColumns.includes(c));
+  const without = (row: Row, other: Row): [string, Value][] => Object.entries(row).filter(([c]) => !Object.hasOwn(other, c));
+  const same = Object.entries(after).filter(([c]) => !changedColumns.includes(c) && Object.hasOwn(before, c));
+  const listed = (title: string, columns: readonly (readonly [string, Value])[]): string => (columns.length > 0 ? `<p class="dim">${title}:</p>${columnList(columns)}` : '');
   return `<table><thead><tr><th scope="col">Column</th><th scope="col">Before</th><th scope="col">After</th></tr></thead><tbody>${
     changedColumns.map((c) => `<tr><th scope="row">${text(c)}</th><td class="val">${full(cell(before, c))}</td><td class="val">${full(cell(after, c))}</td></tr>`).join('')}</tbody></table>${
-    same.length > 0 ? `<p class="dim">Not changed in this row:</p>${columnList(same)}` : ''}`;
+    listed('Not changed in this row', same)}${listed('Not compared, because the column is new', without(after, before))}${listed('Not compared, because the column is gone', without(before, after))}`;
 }
 
 /** Columns without a value are only named, so that they don't bury the others. */

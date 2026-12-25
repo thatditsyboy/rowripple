@@ -4,6 +4,7 @@ import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import type { PostgresDatabase } from '../core/result.ts';
+import { run as runCommand } from '../cli/run.ts';
 import { openPostgres } from '../readers/postgres/index.ts';
 import { startSession, TIMING, type Session } from './index.ts';
 import { test } from '../../test/time-limit.ts';
@@ -13,7 +14,7 @@ const skip = SERVER ? false : 'set ROWRIPPLE_TEST_PG to the address of a throwaw
 /** The real times, 5 times faster. */
 const FAST: typeof TIMING = { ...TIMING, look: 20, retry: 200, quietWatch: 600, quiet: 200, patience: 1000 };
 
-interface Trial { name: string; admin: pg.Client; app: pg.Client; session: Session; reads(): number; connect(database?: string): Promise<pg.Client> }
+interface Trial { name: string; admin: pg.Client; app: pg.Client; session: Session; reads(): number; connect(database?: string): Promise<pg.Client>; target: PostgresDatabase }
 
 function live(title: string, setup: string, run: (t: Trial) => Promise<void>, prepare?: (t: { app: pg.Client }) => () => void, port?: (real: number) => Promise<number>): void {
   test(title, { skip }, async () => {
@@ -39,7 +40,7 @@ function live(title: string, setup: string, run: (t: Trial) => Promise<void>, pr
     const done = prepare?.({ app });
     try {
       await session.ready;
-      await run({ name, admin, app, session, reads: () => reads, connect });
+      await run({ name, admin, app, session, reads: () => reads, connect, target });
     } finally {
       done?.();
       session.close();
@@ -121,6 +122,58 @@ live('the app can drop and recreate its database while RowRipple watches', T, as
   await shows(session, 't changed 1,new');
 });
 
+/** Makes every answer with rows of a table slow, so that a reading lasts longer than Postgres waits for us. */
+async function withSlowRows(run: () => Promise<void>): Promise<void> {
+  const proto = pg.Client.prototype as unknown as { query(this: unknown, ...a: unknown[]): Promise<unknown> };
+  const real = proto.query;
+  proto.query = async function (...args) {
+    if ((args[0] as { text?: string }).text?.includes('FETCH')) await sleep(1000);
+    return real.apply(this, args);
+  };
+  try { await run(); } finally { proto.query = real; }
+}
+/** Resolves once rows are really being read, however slow the computer is. */
+async function whileFetching(admin: pg.Client, name: string): Promise<void> {
+  for (let i = 0; i < 1000; i++) {
+    if ((await admin.query("SELECT FROM pg_stat_activity WHERE datname = $1 AND state = 'idle in transaction' AND application_name = 'rowripple'", [name])).rowCount! > 0) return;
+    await sleep(20);
+  }
+  assert.fail('no rows were read');
+}
+const LARGE = 'CREATE TABLE t(id int PRIMARY KEY); INSERT INTO t SELECT generate_series(1, 60000)';
+
+live('the app can recreate its database in the middle of a long reading', LARGE, async ({ app, session, admin, name, connect }) => {
+  await app.end();
+  await withSlowRows(async () => {
+    const asked = assert.rejects(session.checkNow(), /The app wanted to replace or copy this database/);
+    await whileFetching(admin, name);
+    await admin.query(`DROP DATABASE ${name}`);
+    await asked;
+    assert.match(session.state().error!, /RowRipple stopped reading and left/);
+  });
+  await admin.query(`CREATE DATABASE ${name}`);
+  await (await connect()).query('CREATE TABLE t(id int PRIMARY KEY); INSERT INTO t SELECT generate_series(2, 60000)');
+  await shows(session, 't removed 1');
+  assert.equal(session.state().error, null);
+});
+
+live('"run" leaves too when the app wants its database', LARGE, async ({ app, session, admin, name, target }) => {
+  session.close();
+  await app.end();
+  let said = '';
+  const write = process.stderr.write;
+  await withSlowRows(async () => {
+    process.stderr.write = ((text: string) => { said += text; return true; }) as typeof write;
+    try {
+      const running = runCommand(['--', 'true'], { choose: async () => target, open: async () => openPostgres(target) });
+      await whileFetching(admin, name);
+      await admin.query(`DROP DATABASE ${name}`);
+      assert.equal(await running, 70);
+    } finally { process.stderr.write = write; }
+  });
+  assert.match(said, /RowRipple stopped reading and left\..* The command was not started\./);
+});
+
 live('the app can copy its database while RowRipple watches', T, async ({ app, session, admin, name }) => {
   await app.end();
   await admin.query(`CREATE DATABASE ${name}_copy TEMPLATE ${name}`);
@@ -152,10 +205,10 @@ live('a restart is said, and what was saved meanwhile shows afterwards', T, asyn
   return (gate.server.address() as net.AddressInfo).port;
 });
 
-live('a server that stops answering counts as lost', T, async ({ admin, name, session }) => {
+live('a server that stops answering counts as lost', T, async ({ app, admin, name, session }) => {
   // The watching connection is held inside a lock it needs for its courtesy check.
-  await admin.query('BEGIN; LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE');
-  try { await until('lost', () => session.state().watching === 'lost', 6000); } finally { await admin.query('ROLLBACK'); }
+  await app.query('BEGIN; LOCK TABLE pg_catalog.pg_locks IN ACCESS EXCLUSIVE MODE');
+  try { await until('lost', () => session.state().watching === 'lost', 6000); } finally { await app.query('ROLLBACK'); }
   await until('watching again', () => session.state().watching === 'signal');
   const { rows: [left] } = await admin.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = $1 AND application_name = 'rowripple'", [name]);
   assert.equal(left.n, 1, 'a dead connection was left behind');

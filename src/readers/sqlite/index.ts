@@ -13,7 +13,8 @@ const ATTEMPTS = 5;
 /** The whole file can't be read now. The message completes "The database file ..." and "... it ...". */
 class FileObstacle extends Error {
   readonly code: NotCheckedCode;
-  constructor(code: NotCheckedCode, message: string) { super(message); this.code = code; }
+  readonly nextStep: string | undefined;
+  constructor(code: NotCheckedCode, message: string, nextStep?: string) { super(message); this.code = code; this.nextStep = nextStep; }
 }
 
 /** What an earlier look found. It gives names to the tables of a file that can't be read now. */
@@ -98,7 +99,8 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
   };
 }
 
-const sentence = (e: FileObstacle): Error => new Error(`The database file ${e.message}, so nothing could be read.`, { cause: e.cause });
+const NEXT_STEP: Partial<Record<NotCheckedCode, string>> = { locked: 'Try again in a moment.', 'no-permission': 'Check who may read the file.' };
+const sentence = (e: FileObstacle): Error => new Error(`The database file ${e.message}, so nothing could be read. ${e.nextStep ?? NEXT_STEP[e.code] ?? 'Check that the app itself can still open it.'}`, { cause: e.cause });
 
 function lookOnce<T>(file: string, way: Way, work: (db: DatabaseSync) => T): { value: T; db: DatabaseSync } {
   const db = attach(file, way);
@@ -118,7 +120,7 @@ const CONCERNS_FILE = new Set([BUSY, READ_ONLY, DISK, CANNOT_OPEN, PROTOCOL, NOT
 function explain(e: unknown): unknown {
   switch (errorCode(e)) {
     case NOT_A_DATABASE: return new Error('This file is not a SQLite database, or it is encrypted. Check the path.', { cause: e });
-    case READ_ONLY: return new FileObstacle('failed', 'holds unfinished work of an app that stopped suddenly and must be opened by that app first');
+    case READ_ONLY: return new FileObstacle('failed', 'holds unfinished work of an app that stopped suddenly and must be opened by that app first', 'Start the app once, then try again.');
     case CANNOT_OPEN: return new FileObstacle('no-permission', "can't be opened by this user");
     case undefined: return e;
     default: return new FileObstacle('failed', `can't be read (SQLite error ${errorCode(e)})`);
@@ -133,7 +135,7 @@ function readKnown(db: DatabaseSync): { catalog: Catalog; known: Known; notes: s
   return { catalog, known: { tables, views, links }, notes };
 }
 
-const MUTED = { code: 'muted', reason: 'muted by you' } as const;
+const MUTED = { code: 'muted', reason: 'you chose to stop checking it' } as const;
 
 function nothingRead({ tables, views, links }: Known, e: FileObstacle, { muted = [] }: ReadOptions): Reading {
   const mutedIds = new Set(muted.map(tableId));

@@ -88,28 +88,37 @@ export function pageData(state: SessionState, app: AppLink | null = null): PageD
   // A reading failed, or its result could not be trusted. Then nothing may sound like "nothing changed".
   const noResult = isReady && action === null && error !== null;
   const newsAt = action?.newsAt ?? null;
+  // Then "Ready" would promise something that can't happen.
+  const isBlind = isReady && !noResult && (action ? action.result.checked.length === 0 && action.result.notChecked.length > 0 : start!.tables === 0 && start!.notChecked.length > 0);
   return {
     app,
     ready: isReady,
     canStartNext: isReady && (action !== null || noResult),
     said: !isReady ? "Getting ready. Don't click in your app yet." : noResult ? 'There is no result to show.'
-      : action !== null && newsAt !== null ? headline(action) : 'Ready. Click something in your app.',
+      : isBlind ? 'Nothing could be checked.' : action !== null && newsAt !== null ? headline(action) : 'Ready. Click something in your app.',
     saidAt: newsAt === null ? null : `Read at ${clock(newsAt)}.`,
     activity: !isReady ? 'Reading the database, then watching it for a moment.' : [
       state.reading ? 'Reading now.' : action !== null ? `Last reading at ${clock(action.result.to)}.` : noResult ? '' : 'No activity noticed yet.',
       action === null ? `Watching ${count(start!.tables, 'table')}.` : '',
     ].filter(Boolean).join(' '),
     next: !isReady ? 'This takes a few seconds. What you click now will not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
-      : newsAt !== null ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
+      : isBlind || newsAt !== null || state.watching === 'lost' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [
       state.watching === 'lost' ? 'RowRipple lost its connection to the database and keeps trying to get it back. Until then, new changes don\'t appear by themselves; "Check now" works as soon as the database does.' : '',
       error ?? '',
     ].filter(Boolean).join(' ') || null,
-    notChecked: !isReady || noResult ? null : action ? notCheckedLine(action.result.notChecked, 'Every table was checked.', 'not checked') : notCheckedLine(start!.notChecked, 'Every table can be checked.', 'can\'t be checked'),
-    action: action && actionData(action),
-    previous: previous && actionData(previous),
+    notChecked: !isReady || noResult ? null : isBlind ? whyBlind(action?.result.notChecked ?? start!.notChecked) : action ? notCheckedLine(action.result.notChecked, 'Every table was checked.', 'not checked') : notCheckedLine(start!.notChecked, 'Every table can be checked.', 'can\'t be checked'),
+    action: action && actionData(action, state.muted),
+    previous: previous && actionData(previous, []),
     previousError: state.previousError ?? null,
   };
+}
+
+/** The reason, if it is the same for every table. */
+function whyBlind(all: readonly NotChecked[]): string {
+  const reasons = new Set(all.map((n) => n.reason));
+  const names = someOf(all.map((n) => named(n.table).name));
+  return reasons.size === 1 ? `Reason: ${all[0]!.reason} (${names}).` : `Each table has its own reason: ${names}.`;
 }
 
 function notCheckedLine(all: readonly NotChecked[], none: string, some: string): string {
@@ -120,6 +129,7 @@ function notCheckedLine(all: readonly NotChecked[], none: string, some: string):
 export function headline({ result, background }: Pick<Action, 'result' | 'background'>): string {
   const own = result.changes.filter((_, i) => !background[i]);
   if (own.length > 0) return `${count(own.length, 'row')} changed in ${count(tablesIn(own), 'table')}.`;
+  if (result.checked.length === 0) return result.notChecked.length > 0 ? 'Nothing could be checked.' : 'This database has no tables to check.';
   if (result.changes.length === 0) return `No changes in the ${count(result.checked.length, 'table')} checked.`;
   const names = [...new Map(result.changes.map((c) => [tableId(c.table), named(c.table).name])).values()];
   return `${count(result.changes.length, 'row')} changed in ${someOf(names)}, which ${names.length === 1 ? 'was' : 'were'} already changing before your click.`;
@@ -133,7 +143,9 @@ function someOf(all: readonly string[]): string {
   return `${names.join(', ')}${last && ` and ${last}`}`;
 }
 
-function actionData(action: Action): ActionData {
+/** `muted`: the tables that can be checked again with a button. */
+function actionData(action: Action, muted: readonly TableRef[]): ActionData {
+  const canResume = new Set(muted.map(tableId));
   const { result, background } = action;
   const inFinding = new Set(result.findings.flatMap((f) => f.changes));
   const all = result.changes.map((change, i): Listed => ({ change, later: arrival(action.later[i]!), inFinding: inFinding.has(i) }));
@@ -156,7 +168,7 @@ function actionData(action: Action): ActionData {
       headline: `Already changing before your click: ${count(noise.length, 'row')} in ${count(tablesIn(noise), 'table')}.`, findings: findings(true), tables: other,
     },
     cut: shown === all.length ? null : `This page lists ${shown.toLocaleString('en')} of the ${count(all.length, 'changed row')}, some from every table.`,
-    notChecked: result.notChecked.map((n) => ({ table: named(n.table), reason: reason(n), muted: n.reason === 'muted by you' })),
+    notChecked: result.notChecked.map((n) => ({ table: named(n.table), reason: reason(n), muted: canResume.has(tableId(n.table)) })),
     checked: result.checked.map((c) => named(c.table)),
     views: result.views.map(named),
     limits: result.notes.filter((n) => LIMITS_THE_ANSWER.test(n)),
@@ -165,9 +177,9 @@ function actionData(action: Action): ActionData {
 }
 
 /** Notes of the comparer about columns that were not compared, or tables that came or went. */
-const LIMITS_THE_ANSWER = /^The (?:columns|type|primary key) of |replaced| listed under this name /;
+const LIMITS_THE_ANSWER = /^The (?:columns|type|primary key) of |replaced| listed under this name | has no column in common with /;
 
-const reason = (n: NotChecked): string => `${n.reason.replace(/^muted by you/, 'you chose this')}${n.roughRows === undefined ? '' : ` (about ${count(n.roughRows, 'row')})`}`;
+const reason = (n: NotChecked): string => `${n.reason}${n.roughRows === undefined ? '' : ` (about ${count(n.roughRows, 'row')})`}`;
 const arrival = (ms: number | null): string | null => (ms === null ? null : `arrived ${Math.max(1, Math.round(ms / 1000))} s later`);
 
 interface Listed { readonly change: Change; readonly later: string | null; readonly inFinding: boolean }

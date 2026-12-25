@@ -36,8 +36,36 @@ test('a result names rows, values, both times and what was not checked', () => {
   assert.equal(pageData({ ...state, action: asAction({ changes: [] }) }).said, 'No changes in the 4 tables checked.');
   assert.ok(show({ notChecked: [] }).includes('Every table was checked.'));
   assert.match(show({}), />Stop checking</);
-  assert.match(show({ notChecked: [{ table: t('jobs'), code: 'muted', reason: 'muted by you' }] }), /jobs<\/bdi><\/span>: you chose this <form method="post" action="unmute">/);
+  const jobs = { action: asAction({ notChecked: [{ table: t('jobs'), code: 'muted', reason: 'you chose to stop checking it' }] }) };
+  assert.match(page({ ...jobs, muted: [t('jobs')] }), /jobs<\/bdi><\/span>: you chose to stop checking it <form method="post" action="unmute">/);
+  assert.doesNotMatch(page(jobs), /action="unmute"/, 'it is already checked again from the next action');
   assert.ok(show({ notChecked: Array.from({ length: 5 }, (_, i) => ({ table: t(`n${i}`), code: 'locked', reason: 'locked' })) }).includes('5 tables not checked: n0, n1, n2 and 2 more tables.'));
+});
+
+test('if nothing could be checked, it says so and why, and never "no changes"', () => {
+  const locked = (name: string, reason = 'another program kept it locked') => ({ table: t(name), code: 'locked', reason }) as const;
+  const blind = (notChecked: Result['notChecked'], newsAt: number | null = null) => page({ action: asAction({ checked: [], changes: [], findings: [], notChecked }, { newsAt }) });
+  for (const html of [blind([locked('orders')]), blind([locked('orders')], 1000), page({ start: { at: 0, tables: 0, notChecked: [locked('orders')] } })]) {
+    assert.match(html, /<bdi>Nothing could be checked\.<\/bdi>[^]*Reason: another program kept it locked \(orders\)\./);
+    assert.doesNotMatch(html, /No changes|Ready\.|appear here by themselves/);
+  }
+  assert.match(blind([locked('a'), locked('b', 'too large')]), /Each table has its own reason: a and b\./);
+  assert.match(page({ previous: asAction({ checked: [], changes: [], notChecked: [locked('a')] }) }), /Previous action: Nothing could be checked\./);
+  assert.equal(pageData({ ...state, action: asAction({ checked: [], changes: [], notChecked: [] }) }).said, 'This database has no tables to check.');
+});
+
+test('a column that is new or gone was not compared, and is not called unchanged', () => {
+  const change: Change = { table: t('x'), kind: 'changed', key: { id: '1' }, before: { id: '1', v: 'a', old: 'WAS' }, after: { id: '1', v: 'b', fresh: 'NOW' }, changedColumns: ['v'] };
+  const html = show({ changes: [change], findings: [] });
+  const [, same, isNew, isGone] = /Not changed in this row:([^]*?)Not compared, because the column is new:([^]*?)Not compared, because the column is gone:([^]*?)<\/details>/.exec(html)!;
+  assert.match(same!, />id</); assert.doesNotMatch(same!, /fresh|old|NOW|WAS/);
+  assert.match(isNew!, /fresh[^]*NOW/); assert.match(isGone!, /old[^]*WAS/);
+  assert.doesNotMatch(show({}), /Not compared/);
+});
+
+test('while the connection is lost it does not promise that rows appear by themselves', () => {
+  assert.match(page({}), /appear here by themselves/);
+  assert.doesNotMatch(page({ watching: 'lost' }), /appear here by themselves/);
 });
 
 test('late rows say so; tables that were already changing are counted apart and folded', () => {
@@ -158,7 +186,7 @@ test('notes about columns that were not compared stand beside the headline, also
   const reading = (columns: string[], types: string[], key: string[] = ['id']): Reading => ({ database: 'postgres', at: 1, notChecked: [], links: [], views: [], notes: ['Something else.'],
     tables: [{ table: t('a'), columns, types, key, rows: [columns.map(() => '1')] }] });
   const start = reading(['id', 'x'], ['int', 'int']);
-  for (const [now, about] of [[reading(['id', 'x', 'y'], ['int', 'int', 'int']), 'added y'], [reading(['id', 'x'], ['int', 'text']), 'type of x'], [reading(['id', 'x'], ['int', 'int'], ['x']), 'primary key of'], [{ ...start, tables: [] }, 'no longer listed']] as const) {
+  for (const [now, about] of [[reading(['id', 'x', 'y'], ['int', 'int', 'int']), 'added y'], [reading(['id', 'x'], ['int', 'text']), 'type of x'], [reading(['id', 'x'], ['int', 'int'], ['x']), 'primary key of'], [{ ...start, tables: [] }, 'no longer listed'], [reading(['k', 'z'], ['int', 'int'], ['k']), 'no column in common']] as const) {
     const action = { ...asAction(), result: compare(start, now) };
     const html = page({ action: { ...action, later: action.result.changes.map(() => null), background: action.result.changes.map(() => false) } });
     const beside = html.slice(html.indexOf('id="limits"'), html.indexOf('id="action"'));
@@ -171,11 +199,11 @@ const ATTACK = '</bdi></script><script>alert(1)</script><img src=x onerror="aler
 test('text from the database never becomes markup, wherever it stands', () => {
   const table = t(ATTACK, ATTACK), row = { [ATTACK]: ATTACK };
   const action = asAction({
-    checked: [{ table, rowsBefore: 1, rowsAfter: 1 }], views: [table], notes: [ATTACK], notChecked: [{ table, code: 'muted', reason: ATTACK }, { table, code: 'muted', reason: 'muted by you' }],
+    checked: [{ table, rowsBefore: 1, rowsAfter: 1 }], views: [table], notes: [ATTACK], notChecked: [{ table, code: 'muted', reason: ATTACK }, { table, code: 'muted', reason: 'you chose to stop checking it' }],
     findings: [{ rule: 'same-row-added-twice', table, changes: [0, 1], message: ATTACK }],
     changes: [{ table, kind: 'added', key: row, before: null, after: row }, { table, kind: 'changed', key: null, before: row, after: { [ATTACK]: null }, changedColumns: [ATTACK] }],
   }, { background: [false, true] });
-  const html = page({ action, previous: action, error: ATTACK });
+  const html = page({ action, previous: action, muted: [table], error: ATTACK });
   assert.equal(html.match(/<script/g)!.length, 1); assert.equal(html.match(/<\/script/g)!.length, 1);
   assert.doesNotMatch(html, /<img|\0/);
   assert.equal(html.match(/<bdi>/g)!.length, html.match(/<\/bdi>/g)!.length);
@@ -230,7 +258,7 @@ test('a report is saved from the live page, with its own strict headers', async 
     const headers = { origin: new URL(page.address).origin };
     assert.doesNotMatch((await request(page.address)).body, /Save report/);
     assert.equal((await request(`${page.address}save`)).status, 303);
-    set({ action: asAction({}, { background: [true, false, false, false] }) });
+    set({ action: asAction({}, { background: [true, false, false, false], later: [null, 4200, null, null] }) });
     assert.match((await request(page.address)).body, /<a class="button" href="save">Save report<\/a>/);
     const screen = await request(`${page.address}save`);
     assert.match(screen.body, /also holds 1 row from tables that were already changing before your click/);
@@ -238,6 +266,7 @@ test('a report is saved from the live page, with its own strict headers', async 
     const frame = await request(`${page.address}preview-${preview}`);
     const file = await request(`${page.address}file`, { method: 'POST', headers }, `screen=${id}&preview=${preview}`);
     assert.equal(file.body, frame.body);
+    assert.match(file.body, /arrived later/);
     assert.match(file.body, /<h2 id="already">Already changing before the action<\/h2>[^]*orders/);
     assert.match(String(file.headers['content-disposition']), /^attachment; filename="rowripple-report\.html"$/);
     for (const answer of [screen, frame, file]) {

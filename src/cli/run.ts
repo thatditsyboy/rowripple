@@ -11,6 +11,8 @@ import { resultText } from '../outputs/terminal/index.ts';
 import { openPostgres } from '../readers/postgres/index.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
 import { trusted } from '../session/action.ts';
+import { mustExist, tablesCalled } from '../session/named.ts';
+import { printable } from './find-db/address.ts';
 import { chooseDatabase } from './find-db/index.ts';
 import { sentenceFor } from './messages/errors.ts';
 import { RUN_HELP } from './messages/help.ts';
@@ -47,23 +49,25 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   let reader: Reader | undefined;
   const signals = catchSignals();
   try {
-    const options = readOptions(args);
+    const options = optionsIn(args);
     if (options === 'help') { process.stdout.write(RUN_HELP); return 0; }
     const database = await signals.orStop(tools.choose(options.db));
     if (!database) return OUR_FAILURE; // chooseDatabase has said why
     // Before the command runs, so that a wrong path doesn't cost its result.
     if (options.json !== undefined) json = prepareJson(options.json, database);
     reader = await signals.orStop(tools.open(database));
-    const before = await signals.orStop(reader.read());
+    const readOptions = { noTimeLimit: options.tables.flatMap(tablesCalled) };
+    const before = await signals.orStop(reader.read(readOptions));
+    mustExist(options.tables, before);
 
     const exitCode = await signals.whileRunning(start(options.command, options.json === '-'));
     progress = ` The command itself ended with exit code ${exitCode}.`;
-    let result = trusted(before, await signals.orStop(reader.read()));
+    let result = trusted(before, await signals.orStop(reader.read(readOptions)));
     let late: number[] = [];
     const settleSeconds = signals.interrupted() ? 0 : options.settle;
     if (settleSeconds > 0) {
       await signals.orStop(wait(settleSeconds * 1000));
-      const settled = trusted(before, await signals.orStop(reader.read()));
+      const settled = trusted(before, await signals.orStop(reader.read(readOptions)));
       late = newChanges(result, settled);
       result = settled;
     }
@@ -82,14 +86,14 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   }
 }
 
-interface Options { readonly db: string | undefined; readonly json: string | undefined; readonly settle: number; readonly command: readonly string[] }
+interface Options { readonly db: string | undefined; readonly tables: readonly string[]; readonly json: string | undefined; readonly settle: number; readonly command: readonly string[] }
 
-function readOptions(args: readonly string[]): Options | 'help' {
+function optionsIn(args: readonly string[]): Options | 'help' {
   const end = args.indexOf('--');
   const own = end === -1 ? args : args.slice(0, end);
   let values;
   try {
-    ({ values } = parseArgs({ args: [...own], options: { db: { type: 'string' }, json: { type: 'string' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }));
+    ({ values } = parseArgs({ args: [...own], options: { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }));
   } catch {
     // Node's message can repeat an address with its password.
     throw new Error('RowRipple does not understand these options. Write the command after --, as in: npx rowripple run -- npm test. For the options: npx rowripple run --help');
@@ -100,7 +104,7 @@ function readOptions(args: readonly string[]): Options | 'help' {
   const settle = values.settle ?? '0';
   if (!/^\d+(\.\d+)?$/.test(settle) || Number(settle) > LONGEST_WAIT) throw new Error(`--settle needs a number of seconds, at most ${LONGEST_WAIT}.`);
   if (values.json === '') throw new Error('--json needs the name of a file, or - for standard output.');
-  return { db: values.db, json: values.json, settle: Number(settle), command };
+  return { db: values.db, tables: values.table ?? [], json: values.json, settle: Number(settle), command };
 }
 
 /** Positions of the changes in `now` that `first` does not have. Equal rows are told apart by counting. */
@@ -162,7 +166,7 @@ function prepareJson(target: string, database: Database): JsonTarget {
         renameSync(draft, file);
         discard();
       } catch { throw cannot; }
-      say(`${target} holds the whole result, with real values from your database.\n`);
+      say(`${printable(target)} holds the whole result, with real values from your database.\n`);
     },
   };
 }
@@ -177,8 +181,8 @@ function start([name = '', ...args]: readonly string[], quiet: boolean): ChildPr
 }
 
 const cannotStart = (name: string, code?: string): NotStarted => (code === 'ENOENT'
-  ? new NotStarted(`The command "${name}" was not found. RowRipple starts it without a shell. For shell syntax use: -- sh -c "..."`, NOT_FOUND)
-  : new NotStarted(`The command "${name}" could not be started${code ? ` (${code})` : ''}.`, CANNOT_START));
+  ? new NotStarted(`The command "${printable(name)}" was not found. RowRipple starts it without a shell. For shell syntax use: -- sh -c "..."`, NOT_FOUND)
+  : new NotStarted(`The command "${printable(name)}" could not be started${code ? ` (${code})` : ''}.`, CANNOT_START));
 
 /** Stops our own work at once on Ctrl+C, but leaves a running command the time to end by itself. */
 function catchSignals(): {

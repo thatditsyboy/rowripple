@@ -26,7 +26,7 @@ async function connect(address: string): Promise<pg.Client> {
 }
 
 /** Tables a user can have: Postgres numbers its own below 16384. Partitions belong to their parent. */
-const TABLES = `SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+const TABLES = `SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind, c.relispopulated AS filled FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind IN ('r', 'p', 'm', 'f', 'v') AND NOT c.relispartition AND c.oid >= 16384`;
 
 export async function freshPostgres(): Promise<PgDb> {
@@ -61,8 +61,8 @@ export async function freshPostgres(): Promise<PgDb> {
     async fingerprint() {
       // Row positions and transaction numbers also show row locks and rewrites, which leave the values alone.
       const rows: unknown[] = [];
-      for (const { schema, name: table, kind } of await query(TABLES)) {
-        if (kind !== 'r' && kind !== 'm') continue;
+      for (const { schema, name: table, kind, filled } of await query(TABLES)) {
+        if ((kind !== 'r' && kind !== 'm') || !filled) continue;
         rows.push(schema, table, await query(`SELECT ctid::text, xmin::text, xmax::text, t::text AS row FROM ${pg.escapeIdentifier(schema as string)}.${pg.escapeIdentifier(table as string)} t ORDER BY ctid`));
       }
       return JSON.stringify([rows,

@@ -3,10 +3,11 @@ import { afterEach } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tableId, type Reader, type Reading, type ReadOptions, type TableRef, type Value } from '../core/result.ts';
 import { startSession, TIMING, type Session } from './index.ts';
+import { tablesCalled } from './named.ts';
 import { test } from '../../test/time-limit.ts';
 
 /** The real times, 20 times faster. */
-const FAST: typeof TIMING = { look: 5, idleAfter: 3000, idleLook: 50, retry: 30, quietWatch: 150, quiet: 50, patience: 250, timer: 100, quickReading: 100 };
+const FAST: typeof TIMING = { look: 5, idleAfter: 3000, idleLook: 50, retry: 30, quietWatch: 150, quiet: 50, patience: 250, timer: 100, longestRest: 500, quickReading: 100 };
 const open: Session[] = [];
 afterEach(() => { for (const s of open.splice(0)) s.close(); });
 const table = (name: string): TableRef => ({ schema: null, name });
@@ -15,13 +16,15 @@ const table = (name: string): TableRef => ({ schema: null, name });
 function fake(options: { signal?: boolean; takes?: number } = {}) {
   const db = {
     tables: { orders: ['1'], jobs: [] } as Record<string, string[]>, keyed: true, takes: options.takes ?? 1,
-    reads: 0, busy: 0, looks: 0, down: false, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
+    reads: 0, busy: 0, looks: 0, slow: [] as string[], down: false, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
     save(name: string, ...ids: string[]) { db.tables[name] = [...db.tables[name]!, ...ids]; db.moves++; },
   };
   const read = async (asked: ReadOptions = {}): Promise<Reading> => {
     assert.equal(db.busy++, 0, 'two readings ran at once');
     db.reads++; db.readAt.push(performance.now()); db.asked.push(asked);
     const muted = new Set((asked.muted ?? []).map(tableId));
+    const patient = new Set((asked.noTimeLimit ?? []).map(tableId));
+    const isSlow = (t: TableRef): boolean => db.slow.includes(t.name) && !patient.has(tableId(t));
     const all = Object.entries(db.tables).map(([name, ids]) => ({ table: table(name), columns: ['id'], key: db.keyed ? ['id'] : [], rows: ids.map((id): Value[] => [id]) }));
     const at = Date.now();
     await sleep(db.takes);
@@ -30,8 +33,9 @@ function fake(options: { signal?: boolean; takes?: number } = {}) {
     // Not checked, but without a reason: our own check must refuse this.
     if (db.spoil) return { database: 'sqlite', at, tables: [], links: [], views: [], notes: [], notChecked: [{ table: table('orders'), code: 'muted', reason: ' ' }] };
     return {
-      database: 'sqlite', at, tables: all.filter((t) => !muted.has(tableId(t.table))), links: [], views: [], notes: [],
-      notChecked: all.filter((t) => muted.has(tableId(t.table))).map((t) => ({ table: t.table, code: 'muted', reason: 'muted by you' })),
+      database: 'sqlite', at, tables: all.filter((t) => !muted.has(tableId(t.table)) && !isSlow(t.table)), links: [], views: [], notes: [],
+      notChecked: all.flatMap((t): Reading['notChecked'] => (muted.has(tableId(t.table)) ? [{ table: t.table, code: 'muted', reason: 'you chose to stop checking it' }]
+        : isSlow(t.table) ? [{ table: t.table, code: 'too-slow', reason: 'too slow', roughRows: 9 }] : [])),
     };
   };
   const reader: Reader = { read, async close() {} };
@@ -82,7 +86,9 @@ test('activity that never stops is read after a while, and never without a pause
     await sleep(2000);
     // A reading takes 100 here, so it is followed by a rest of 400.
     assert.ok(db.reads >= 3 && db.reads <= 6, `${db.reads} readings`);
-    for (const [i, at] of db.readAt.slice(1).entries()) assert.ok(at - db.readAt[i]! >= 490, `${at - db.readAt[i]!} between two readings`);
+    // Only the reading that found the row is followed by a short rest.
+    const gaps = db.readAt.slice(1).map((at, i) => at - db.readAt[i]!);
+    assert.ok(gaps.filter((gap) => gap < 490).length <= 1 && Math.min(...gaps) >= 190, `between readings: ${gaps.join(', ')}`);
   } finally { clearInterval(noise); }
 });
 
@@ -95,6 +101,32 @@ const labels = (s: Session, which: 'action' | 'previous' = 'action') => {
   const action = s.state()[which];
   return Object.fromEntries(action?.result.changes.map((c, i) => [c.table.name, action.background[i]]) ?? []);
 };
+
+test('somebody who keeps clicking does not wait for a rest, and even a long rest ends', async () => {
+  const { db, reader } = fake({ takes: 100 });
+  const s = begin(reader);
+  await s.ready;
+  const wait = async (id: string): Promise<number> => { const t = performance.now(); db.save('orders', id); await until(id, () => ids(s)?.includes(id) === true); return performance.now() - t; };
+  // Quiet moment 50, reading 100, and at most a rest of 100 in between. The long rest would add 400.
+  for (const id of ['2', '3', '4']) { const ms = await wait(id); assert.ok(ms < 400, `${id}: ${ms}`); }
+  db.takes = 300; db.moves++;
+  const { reads } = db;
+  await until('a slow reading without news', () => db.reads > reads && db.busy === 0);
+  db.takes = 1;
+  const ms = await wait('5');
+  assert.ok(ms > 300 && ms < 900, `${ms}`); // without a longest rest it would be 1200
+});
+
+test('the first click after a long first reading does not wait for a rest', async () => {
+  const { db, reader } = fake({ takes: 450 });
+  const s = begin(reader);
+  await s.ready;
+  db.takes = 1;
+  const saved = performance.now();
+  db.save('orders', '2');
+  await until('the row', () => ids(s)?.length === 1);
+  assert.ok(performance.now() - saved < 200, `${performance.now() - saved}`);
+});
 
 test('a table that keeps changing is background, and its early rows are not in the result', async () => {
   const { db, reader } = fake();
@@ -340,12 +372,60 @@ test('a muted table is not read, and is explained', async () => {
   db.save('jobs', 'j');
   assert.equal(await s.mute(jobs, true), true);
   const reasons = () => s.state().action!.result.notChecked.map((n) => [n.table.name, n.reason]);
-  assert.deepEqual([ids(s), reasons(), db.asked.at(-1)!.muted], [[], [['jobs', 'muted by you']], [table('jobs')]]);
+  assert.deepEqual([ids(s), reasons(), db.asked.at(-1)!.muted], [[], [['jobs', 'you chose to stop checking it']], [table('jobs')]]);
   await s.startNext();
   await s.mute(jobs, false);
-  assert.deepEqual([reasons(), s.state().muted], [[['jobs', 'muted by you when this action started; it is checked again from the next action']], []]);
+  assert.deepEqual([reasons(), s.state().muted], [[['jobs', 'you chose to stop checking it when this action started; it is checked again from the next action']], []]);
   await s.startNext(); await s.checkNow();
   assert.deepEqual(reasons(), []);
+});
+
+test('a table past a limit is not tried in every reading, and keeps its reason', async () => {
+  const { db, reader } = fake();
+  db.slow = ['jobs'];
+  const s = begin(reader);
+  await s.ready;
+  const tried = () => !db.asked.at(-1)!.muted!.some((t) => t.name === 'jobs');
+  const reasons = () => s.state().action!.result.notChecked.map((n) => [n.table.name, n.code, n.reason, n.roughRows]);
+  assert.equal(tried(), true);
+  await s.checkNow();
+  assert.deepEqual([tried(), reasons()], [false, [['jobs', 'too-slow', 'too slow', 9]]]);
+  await s.startNext();
+  assert.equal(tried(), true, 'the first time may have been bad luck');
+  await s.startNext();
+  assert.equal(tried(), false, 'twice is enough');
+  await s.checkNow();
+  assert.deepEqual(reasons(), [['jobs', 'too-slow', 'too slow', 9]]);
+  await s.mute(tableId(table('jobs')), true);
+  assert.deepEqual(reasons(), [['jobs', 'muted', 'you chose to stop checking it', undefined]]);
+});
+
+test('a table that was slow only once is checked again from the next action', async () => {
+  const { db, reader } = fake();
+  db.slow = ['jobs'];
+  const s = begin(reader);
+  await s.ready;
+  db.slow = [];
+  await s.startNext();
+  db.save('jobs', 'j');
+  await until('the row', () => ids(s)?.length === 1);
+  assert.deepEqual(s.state().action!.result.notChecked, []);
+});
+
+test('the user can ask for a slow table by name; a wrong name is refused', async () => {
+  const { db, reader } = fake();
+  db.slow = ['jobs'];
+  const s = startSession(reader, FAST, ['jobs']); open.push(s);
+  await s.ready;
+  db.save('jobs', 'j');
+  await until('the row', () => ids(s)?.length === 1);
+  const wrong = startSession(fake().reader, FAST, ['jobs', 'Jobs']); open.push(wrong);
+  await assert.rejects(wrong.ready, /^Error: There is no table called "Jobs"\. Check the spelling/);
+});
+
+test('a typed name can mean a schema, a dot in a name, or the usual schema', () => {
+  assert.deepEqual(tablesCalled('orders'), [{ schema: null, name: 'orders' }, { schema: 'public', name: 'orders' }]);
+  assert.deepEqual(tablesCalled('a😀.b.c').slice(1), [{ schema: 'public', name: 'a😀.b.c' }, { schema: 'a😀', name: 'b.c' }, { schema: 'a😀.b', name: 'c' }]);
 });
 
 test('without a signal it reads on a timer; only several slow readings in a row stop that', async () => {

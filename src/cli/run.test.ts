@@ -7,15 +7,16 @@ import { test, type TestContext } from 'node:test';
 
 /** Runs `run` in its own process. Its reader is a small fake: the "database" is a text file with one row a line. */
 const HARNESS = `
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const { run } = await import(process.argv[1]);
 const file = process.argv[2];
 let reads = 0;
 const fake = {
   choose: async () => ({ kind: 'sqlite', file }),
   open: async () => ({
-    async read() {
+    async read(options) {
       reads++;
+      if (existsSync(file + '.options')) appendFileSync(file + '.options', JSON.stringify(options.noTimeLimit) + '\\n');
       if (existsSync(file + '.hang' + reads)) await new Promise((resolve) => setTimeout(resolve, 60_000));
       if (existsSync(file + '.fail' + reads)) throw new Error('The database went away.');
       const rows = readFileSync(file, 'utf8').split('\\n').filter(Boolean).map((line) => [line]);
@@ -150,6 +151,16 @@ test('a command that cannot start, or is ended by a signal, gets the code a shel
   assert.equal((await finish(t, db, ['--', 'sh', '-c', 'kill -TERM $$'])).code, 143);
 });
 
+test('names from the command line are cleaned before they are shown', unix, async (t) => {
+  const db = database(t);
+  const evil = 'x\u001b[2J\u202ey';
+  assert.match((await finish(t, db, ['--', evil])).err, /"x\?\[2J\?y" was not found/);
+  const { code, err } = await finish(t, db, ['--json', path.join(path.dirname(db), evil), '--', 'true']);
+  assert.equal(code, 0);
+  assert.match(err, /holds the whole result/);
+  assert.doesNotMatch(err, /[\u001b\u202e]/);
+});
+
 test('--help explains the exit codes', limit, async (t) => {
   const { code, out } = await finish(t, database(t), ['--help']);
   assert.equal(code, 0);
@@ -213,4 +224,20 @@ test('a real SQLite file, from start to end', unix, async (t) => {
   assert.equal(code, 0);
   assert.match(err, /1 row changed in 1 table\.\n\nstock: 1 changed\n {2}~ changed id=8 {2}quantity: 12 -> 11\n/);
   assert.deepEqual(readdirSync(folder), ['app.db']);
+});
+
+test('a table named with --table gets all the time it needs, in every reading', async (t) => {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'run-test-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const file = path.join(folder, 'lines');
+  writeFileSync(file, 'one\n');
+  writeFileSync(`${file}.options`, '');
+  const good = await finish(t, file, ['--table', 'lines', '--settle', '0.1', '--', process.execPath, '-e', '']);
+  assert.equal(good.code, 0, good.err);
+  const seen = readFileSync(`${file}.options`, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as object[]);
+  assert.equal(seen.length, 3);
+  for (const tables of seen) assert.deepEqual(tables[0], { schema: null, name: 'lines' });
+  const wrong = await finish(t, file, ['--table', 'lime', '--', process.execPath, '-e', 'console.log("started")']);
+  assert.deepEqual([wrong.code, wrong.out], [70, '']);
+  assert.match(wrong.err, /There is no table called "lime"\. Check the spelling.*The command was not started/s);
 });

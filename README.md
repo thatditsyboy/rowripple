@@ -71,12 +71,14 @@ npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test
 - Very large tables may not be checked. They are always named.
 
 <details>
-<summary>Rarer limits</summary>
+<summary>More limits</summary>
 
+- RowRipple has been tested only on a Mac and with Postgres 17. Windows, Linux, other versions of Postgres and connection poolers such as PgBouncer are untested. Give it the address of Postgres itself, not of a pooler.
+- A column that is added or dropped between the readings is not compared. A table that is renamed or replaced shows as all its old rows removed and all its new rows added. A note names both.
+- In a table without a primary key, an edited row shows as one removed and one added.
+- Only rows are compared. Counters (sequences), indexes, triggers, other structure and Postgres large objects are not.
 - RowRipple logs in for each reading. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
 - Postgres money values are always shown like $12.34, whatever currency your database uses.
-- Postgres large objects are not compared. If the database has any, they are named as not checked.
-- RowRipple has not been tested with a real PgBouncer. Give it the address of Postgres itself, not of the pooler.
 - An app can attach a second SQLite file to its first one. RowRipple sees only the file you name, and can't notice the other.
 - While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked".
 - RowRipple keeps what it reads in memory. A database with several hundred megabytes of text can need about 1 GB.

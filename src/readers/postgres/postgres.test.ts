@@ -9,7 +9,7 @@ import { compare } from '../../core/compare.ts';
 import { problems, tableName, type Change, type PostgresDatabase, type Reading, type Result } from '../../core/result.ts';
 import { connect, inReading } from './connection.ts';
 import { RowGuard } from './guard.ts';
-import { openPostgres } from './index.ts';
+import { LIMITS, openPostgres } from './index.ts';
 import { test } from '../../../test/time-limit.ts';
 
 const SERVER = process.env['ROWRIPPLE_TEST_PG'];
@@ -229,7 +229,7 @@ withDatabase('a partition moved in behind the reading is noticed', 'CREATE TABLE
 });
 
 withDatabase('a table past the memory limit is named with its rough size, and smaller ones still fit', "CREATE TABLE big(v text); INSERT INTO big SELECT repeat('x', 100) FROM generate_series(1, 5000); ANALYZE big; CREATE TABLE small(id int); INSERT INTO small VALUES (1)", async (db) => {
-  const reader = await openPostgres(db.target, 100_000);
+  const reader = await openPostgres(db.target, { ...LIMITS, memory: 100_000 });
   const r = await reader.read();
   await reader.close();
   assert.deepEqual([r.notChecked.map((n) => [n.table.name, n.code, n.roughRows]), r.tables.map((t) => t.table.name)], [[['big', 'too-large', 5000]], ['small']]);
@@ -319,7 +319,7 @@ test('only addresses of this computer, checked before anything is sent', async (
   }
   await assert.rejects(openPostgres(described({ hosts: [] })), /only reads databases on this computer/);
   await assert.rejects(openPostgres(described({ hosts: ['/no/such/folder'] })), /^Error: No database answers at \/no\/such\/folder\./);
-  await assert.rejects(openPostgres(described({ hosts: ['::1', '127.0.0.1'], port: 1 })), /^Error: No database answers at 127\.0\.0\.1:1\. Start it, or check the address\.$/);
+  await assert.rejects(openPostgres(described({ hosts: ['::1', '127.0.0.1'], port: 1 })), /^Error: No database answers at 127\.0\.0\.1:1\. Start it \(with Docker: "docker compose up"\), or correct the port in the address\.$/);
 });
 
 /** A pooler in transaction mode: everybody shares one server connection, and nothing is reset in between. */
@@ -399,13 +399,13 @@ for (const [what, setup, move] of MOVES) {
 }
 
 withDatabase('one huge value, or a sudden run of wide rows, gives up that table only', `
-  CREATE TABLE a_huge(b bytea); INSERT INTO a_huge VALUES (decode(repeat('ab', 30000000), 'hex')); CREATE TABLE z(id int PRIMARY KEY); INSERT INTO z VALUES (1);
+  CREATE TABLE a_huge(b bytea); INSERT INTO a_huge VALUES (decode(repeat('ab', 60000000), 'hex')); CREATE TABLE z(id int PRIMARY KEY); INSERT INTO z VALUES (1);
   CREATE TABLE jump(id int, b text); INSERT INTO jump SELECT i, 's' FROM generate_series(1, 10100) i; INSERT INTO jump SELECT i, repeat('x', 1000000) FROM generate_series(10101, 12000) i;
   CREATE TABLE impossible(b bytea); INSERT INTO impossible SELECT string_agg(decode(repeat('ab', 1000000), 'hex'), '') FROM generate_series(1, 600)`, async (db) => {
   const { hosts, port, user, database } = db.target;
   // In a process with little memory: without a limit on what arrives, it would end here.
-  const script = `const { openPostgres } = await import(${JSON.stringify(import.meta.resolve('./index.ts'))});
-    const reader = await openPostgres({ ...${JSON.stringify({ kind: 'postgres', hosts, port, user, database, ssl: false })}, password: () => ${JSON.stringify(db.target.password())} }, 60_000_000);
+  const script = `const { LIMITS, openPostgres } = await import(${JSON.stringify(import.meta.resolve('./index.ts'))});
+    const reader = await openPostgres({ ...${JSON.stringify({ kind: 'postgres', hosts, port, user, database, ssl: false })}, password: () => ${JSON.stringify(db.target.password())} }, { ...LIMITS, memory: 60_000_000 });
     const r = await reader.read();
     console.log(JSON.stringify([r.notChecked.map((n) => [n.table.name, n.code]), r.tables.map((t) => [t.table.name, t.rows.length]), process.resourceUsage().maxRSS < 700_000]));`;
   const out = await new Promise<string>((resolve, reject) => { execFile(process.execPath, ['--max-old-space-size=300', '--input-type=module', '-e', script], (e, text) => (e ? reject(new Error(e.message.slice(0, 300))) : resolve(text))); });
@@ -487,4 +487,149 @@ withDatabase('column types and the parts of a partitioned table are handed on', 
   assert.deepEqual([a!.types, a!.partitions, p!.partitions], [['integer', 'character varying(5)', 'public.mood[]', 'numeric(10,2)'], undefined, await parts('p1', 'p2', 'p2a')]);
   await db.sql.query('ALTER TABLE p ATTACH PARTITION later FOR VALUES FROM (20) TO (30)');
   assert.deepEqual((await read(db.target)).tables[1]!.partitions, await parts('p1', 'p2', 'p2a', 'later'));
+});
+
+/** Reads with other limits than usual. */
+async function readWith(db: Database, limits: Partial<typeof LIMITS>, noTimeLimit: readonly string[] = []): Promise<Reading> {
+  const reader = await openPostgres(db.target, { ...LIMITS, ...limits });
+  try { return await reader.read({ noTimeLimit: noTimeLimit.map((name) => ({ schema: 'public', name })) }); } finally { await reader.close(); }
+}
+const MANY = "CREATE TABLE a_big(id int PRIMARY KEY, v text); INSERT INTO a_big SELECT i, 'row ' || i FROM generate_series(1, 600000) i; CREATE TABLE m_small(id int); INSERT INTO m_small VALUES (1); CREATE TABLE z_small(id int); INSERT INTO z_small VALUES (1)";
+const rowsOf = (r: Reading) => r.tables.map((t) => [t.table.name, t.rows.length]);
+
+withDatabase('a table that takes too long is named with its rough size, unless the user asked for it', `${MANY}; ANALYZE a_big`, async (db) => {
+  const r = await readWith(db, { table: 20 });
+  assert.deepEqual(r.notChecked, [{ table: { schema: 'public', name: 'a_big' }, code: 'too-slow', reason: 'reading it takes longer than 0.02 seconds', roughRows: 600000 }]);
+  assert.deepEqual(rowsOf(r), [['m_small', 1], ['z_small', 1]]);
+  assert.deepEqual(rowsOf(await readWith(db, { table: 20 }, ['a_big'])), [['a_big', 600000], ['m_small', 1], ['z_small', 1]]);
+});
+
+withDatabase('one large table does not use up the time of the small ones, even if Postgres has not counted it yet', MANY, async (db) => {
+  await db.sql.query('SELECT pg_stat_force_next_flush()').catch(() => {}); // Postgres 15 and newer
+  const r = await readWith(db, { reading: 100, table: 60_000 });
+  assert.deepEqual([rowsOf(r), why(r)], [[['m_small', 1], ['z_small', 1]], { 'public.a_big': 'too-slow' }]);
+  assert.equal(r.notChecked[0]!.roughRows, 600000);
+  const none = await readWith(db, { reading: 0 }, ['a_big']);
+  assert.deepEqual([rowsOf(none), none.notChecked.map((n) => n.reason)], [[['a_big', 600000]], Array(2).fill('the 0 seconds for one reading were used up by smaller tables')]);
+});
+
+withDatabase('asking for a table never makes the app wait longer for its lock, and many locks do not add up', Array.from({ length: 8 }, (_, i) => `CREATE TABLE t${i}(id int)`).join(';'), async (db) => {
+  await db.sql.query(`BEGIN; LOCK TABLE ${Array.from({ length: 7 }, (_, i) => `t${i}`).join(', ')} IN ACCESS EXCLUSIVE MODE`);
+  const started = Date.now();
+  const r = await readWith(db, {}, ['t0', 't1']);
+  assert.ok(Date.now() - started < 4500, `${Date.now() - started} ms`);
+  assert.deepEqual([rowsOf(r), new Set(Object.values(why(r)))], [[['t7', 0]], new Set(['locked'])]);
+  await db.sql.query('ROLLBACK');
+});
+
+withDatabase('the memory limit counts what a text really takes', "CREATE TABLE plain(v text); INSERT INTO plain SELECT repeat('x', 1000) FROM generate_series(1, 1000); CREATE TABLE smile(v text); INSERT INTO smile SELECT repeat('x', 999) || '😀' FROM generate_series(1, 1000)", async (db) => {
+  assert.deepEqual(why(await readWith(db, { memory: 2_800_000 })), { 'public.smile': 'too-large' });
+  assert.deepEqual(why(await readWith(db, { memory: 3_400_000 })), {});
+});
+
+withDatabase('the rough size of a partitioned table is that of its parts', 'CREATE TABLE p(id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (1000); CREATE TABLE p2 PARTITION OF p DEFAULT; INSERT INTO p SELECT generate_series(1, 3000); ANALYZE p1; ANALYZE p2', async (db) => {
+  assert.equal((await readWith(db, { memory: 1000 })).notChecked[0]!.roughRows, 3000);
+});
+
+withDatabase('a migration does not wait until a large table is read, and the reading then shows its outcome', MANY, async (db) => {
+  const real = pg.Client.prototype.query as (...a: unknown[]) => Promise<unknown>;
+  let migration: Promise<number> | undefined;
+  let batches = 0;
+  let batchesBefore = 0;
+  let isDone = false;
+  // As soon as our lock is there, the migration starts, and we go on only when it waits.
+  (pg.Client.prototype as unknown as { query: unknown }).query = async function (this: unknown, ...args: unknown[]) {
+    // Slow while the migration waits, so that a look every 200 ms falls between any two batches.
+    if ((args[0] as { text?: string }).text?.includes('FETCH')) { batches++; if (migration && !isDone) await sleep(250); }
+    const answer = await real.apply(this, args);
+    if (!migration && typeof args[0] === 'string' && args[0].startsWith('DECLARE') && args[0].includes('"a_big"')) {
+      batchesBefore = batches;
+      migration = real.call(db.sql, 'ALTER TABLE a_big ADD COLUMN extra int').then(() => { isDone = true; return batches - batchesBefore; });
+      const eye = new pg.Client({ host: db.target.hosts[0]!, port: db.target.port, user: db.target.user, database: db.name, password: db.target.password() });
+      await eye.connect();
+      while ((await real.call(eye, "SELECT FROM pg_locks WHERE NOT granted AND mode = 'AccessExclusiveLock' AND relation = 'a_big'::regclass") as pg.QueryResult).rowCount === 0) await sleep(10);
+      await eye.end();
+    }
+    return answer;
+  };
+  try {
+    const r = await readWith(db, {}, ['a_big']);
+    assert.deepEqual([r.tables[0]!.columns, r.tables[0]!.rows.length], [['id', 'v', 'extra'], 600000]);
+    assert.ok(await migration! <= 3, `the migration waited for ${await migration} batches`);
+  } finally { (pg.Client.prototype as unknown as { query: unknown }).query = real; }
+});
+
+/** Makes every answer with rows of a table take longer, as on a very busy computer or with a very large table. */
+async function withSlowRows(ms: number, run: () => Promise<void>): Promise<void> {
+  const proto = pg.Client.prototype as unknown as { query(this: unknown, ...a: unknown[]): Promise<unknown> };
+  const real = proto.query;
+  proto.query = async function (...args) {
+    if ((args[0] as { text?: string }).text?.includes('FETCH')) await sleep(ms);
+    return real.apply(this, args);
+  };
+  try { await run(); } finally { proto.query = real; }
+}
+
+withDatabase('the app can drop its database during a long reading, also of a table without a time limit', MANY, async (db) => {
+  await db.sql.end();
+  const admin = new pg.Client(SERVER);
+  await admin.connect();
+  try {
+    await withSlowRows(300, async () => {
+      const reading = assert.rejects(readWith(db, {}, ['a_big']), /^Error: The app wanted to replace or copy this database, so RowRipple stopped reading and left\. Try again when the app is done\.$/);
+      while ((await admin.query("SELECT FROM pg_stat_activity WHERE datname = $1 AND state = 'idle in transaction' AND application_name = 'rowripple'", [db.name])).rowCount === 0) await sleep(20);
+      await admin.query(`DROP DATABASE ${db.name}`); // fails after 5 seconds if anybody is still connected
+      await reading;
+    });
+    await admin.query(`CREATE DATABASE ${db.name}`); // for the clean-up of this test
+  } finally { await admin.end(); }
+});
+
+withDatabase("a reading holds no lock on Postgres's list of databases", MANY, async (db) => {
+  await withSlowRows(300, async () => {
+    const reading = readWith(db, {}, ['a_big']);
+    await sleep(1000);
+    const started = Date.now();
+    await db.sql.query("SET lock_timeout = '2s'; BEGIN; LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE; ROLLBACK; ALTER TABLE a_big ADD COLUMN stop int"); // the last step also ends the slow reading
+    assert.ok(Date.now() - started < 4000);
+    reading.catch(() => {});
+  });
+});
+
+withDatabase('a clean-up that is stopped by the time limit of a slow table is done again', 'CREATE TABLE a(id int); CREATE TABLE b(id int)', async (db) => {
+  const proto = pg.Client.prototype as unknown as { query(this: unknown, ...a: unknown[]): Promise<unknown> };
+  const real = proto.query;
+  let failures = 0;
+  proto.query = async function (...args) {
+    if (typeof args[0] === 'string' && args[0].startsWith('ROLLBACK TO') && failures < 3) { failures++; throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); }
+    return real.apply(this, args);
+  };
+  try { assert.deepEqual(rowsOf(await read(db.target)), [['a', 0], ['b', 0]]); } finally { proto.query = real; }
+  assert.equal(failures, 3);
+});
+
+withDatabase('tables that the user named come first for memory too', "CREATE TABLE small(v text); INSERT INTO small SELECT repeat('x', 1000) FROM generate_series(1, 800); CREATE TABLE large(v text); INSERT INTO large SELECT repeat('x', 1000) FROM generate_series(1, 1000); ANALYZE", async (db) => {
+  assert.deepEqual(why(await readWith(db, { memory: 1_500_000 })), { 'public.large': 'too-large' });
+  assert.deepEqual(why(await readWith(db, { memory: 1_500_000 }, ['large'])), { 'public.small': 'too-large' });
+});
+
+withDatabase('a migration in a copy of the database is none of our business', MANY, async (db) => {
+  const url = new URL(SERVER!);
+  const admin = new pg.Client(SERVER);
+  const copy = `${db.name}_copy`;
+  await admin.connect();
+  // The tables of a copy have the same numbers as the originals.
+  await db.sql.end();
+  await admin.query(`CREATE DATABASE ${copy} TEMPLATE ${db.name}`);
+  url.pathname = `/${copy}`;
+  const [holder, migration] = [new pg.Client(url.href), new pg.Client(url.href)];
+  for (const c of [holder, migration]) { c.on('error', () => {}); await c.connect(); }
+  try {
+    await holder.query('BEGIN; SELECT FROM a_big LIMIT 1');
+    migration.query('ALTER TABLE a_big ADD COLUMN extra int').catch(() => {});
+    assert.deepEqual(why(await readWith(db, {}, ['a_big'])), {});
+  } finally {
+    await admin.query(`DROP DATABASE ${copy} WITH (FORCE)`);
+    for (const c of [admin, holder, migration]) await c.end().catch(() => {});
+  }
 });

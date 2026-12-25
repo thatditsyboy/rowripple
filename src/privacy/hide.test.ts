@@ -102,6 +102,16 @@ test('rows of tables that were already changing are marked, and nothing else is 
   assert.deepEqual(unmarked(draft.preview([]).report), unmarked(save(shopResult)));
 });
 
+test('rows that came late are marked, whatever their new order, and nothing says how late', () => {
+  const changes = Array.from({ length: 30 }, (_, i) => added('jobs', { id: `${i}` }));
+  const result: Result = { ...shopResult, changes, findings: [], links: [] };
+  const draft = prepareSave(result, [], changes.map((_, i) => i % 3 === 0));
+  const { rows } = draft.preview([{ table: t('jobs'), column: 'id' }]).report;
+  for (const { late, columns } of rows) assert.equal(late, columns[0]!.after.state === 'shown' && Number(columns[0]!.after.value) % 3 === 0);
+  assert.ok(rows.every((r) => typeof r.late === 'boolean'));
+  assert.ok(save(result).rows.every((r) => !r.late));
+});
+
 test('a table left out by choice is explained in the words of the button', () => {
   const [entry] = save({ ...shopResult, notChecked: [{ table: t('jobs'), code: 'muted', reason: 'x' }] }).notChecked;
   assert.equal(entry!.reason, 'The person who made this report chose to stop checking it.');

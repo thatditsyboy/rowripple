@@ -1,7 +1,8 @@
 import type { Client, QueryResult } from 'pg';
+import { DATABASE_WANTED } from './courtesy.ts';
 
 const LONGEST_LOOK = 2000;
-/** Well below the 5 seconds that Postgres waits. */
+/** Well below the 5 seconds that Postgres waits for everyone to leave a database that is to be dropped. */
 const BETWEEN_COURTESIES = 2000;
 
 /**
@@ -11,15 +12,8 @@ const BETWEEN_COURTESIES = 2000;
  */
 const SNAPSHOT = 'SELECT pg_catalog.pg_current_snapshot() AS seen';
 
-/**
- * To drop, rename or copy a database, Postgres locks it, waits up to 5 seconds for everyone to leave, and
- * then gives up. Leaving in time lets the app recreate its database while RowRipple watches.
- * One message holds the whole transaction, so none stays open between looks and no setting is left behind.
- */
-const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL search_path = pg_catalog;
-  SELECT EXISTS (SELECT FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_database d ON d.oid = l.objid
-    WHERE l.locktype = 'object' AND l.classid = 'pg_catalog.pg_database'::regclass AND d.datname = current_database() AND l.mode IN ('AccessExclusiveLock', 'ShareLock')) AS blocked;
-  COMMIT`;
+/** One message holds the whole transaction, so none stays open between looks and no setting is left behind. */
+const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL search_path = pg_catalog; SELECT ${DATABASE_WANTED} AS blocked; COMMIT`;
 
 /** Watches on its own connection, which it closes when it is done or lost. */
 export function watchSnapshot(client: Client, ended: () => void): { look(): Promise<string>; close(): Promise<void> } {

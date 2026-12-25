@@ -2,6 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { tableId, type NotChecked, type Reader, type Reading, type TableRef } from '../core/result.ts';
 import { ActionLog, trusted, type Action } from './action.ts';
 import { followSignal } from './activity.ts';
+import { mustExist, tablesCalled } from './named.ts';
 
 export type { Action } from './action.ts';
 
@@ -20,12 +21,18 @@ export const TIMING = {
   patience: 4000,
   /** Without a signal: read this often, but only if a reading is quick. */
   timer: 2000,
+  longestRest: 10_000,
   quickReading: 500,
 };
-/** After a reading, rest for this many times as long as it took. Activity elsewhere never stops on some servers. */
+/**
+ * After a reading that found nothing new, rest for this many times as long as it took. On some servers the
+ * activity elsewhere never stops. After news, once as long is enough: the user may well click again.
+ */
 const REST = 4;
 /** Without a signal: stop reading by itself after this many slow readings in a row. One can just be bad luck. */
 const MOST_SLOW = 3;
+/** Stop trying a table after it was too large or too slow this often. The first time, the disk may just have been cold. */
+const MOST_TRIES = 2;
 
 export interface SessionState {
   readonly phase: 'getting-ready' | 'ready';
@@ -61,8 +68,11 @@ export interface Session {
   close(): void;
 }
 
-/** Starts at once with a first reading, and then reads whenever something may have been saved. */
-export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Session {
+/**
+ * Starts at once with a first reading, and then reads whenever something may have been saved.
+ * `patientWith` names tables that may take as long as they need.
+ */
+export function startSession(reader: Reader, timing: typeof TIMING = TIMING, patientWith: readonly string[] = []): Session {
   let state: SessionState = {
     phase: 'getting-ready', watching: reader.openSignal ? 'signal' : 'off', reading: false,
     start: null, action: null, previous: null, muted: [], error: null,
@@ -77,7 +87,11 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
   let firstMove: number | null = null;
   let lastMove = 0;
   let restUntil = 0;
+  let took = 0;
   let slowReadings = 0;
+  const noTimeLimit = patientWith.flatMap(tablesCalled);
+  /** Tables past a limit, and how often in a row. Each try can cost seconds. */
+  const pastLimit = new Map<string, { entry: NotChecked; tries: number }>();
   /** Tables that changed in both halves of the quiet watch. One early click rarely does that. */
   const restless = new Set<string>();
   /** Those of them that count as background in the action under way. */
@@ -85,14 +99,24 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
   let starting: Reading;
   let log: ActionLog;
 
-  const read = async (): Promise<Reading> => {
+  /** Tables that this reading need not try: see `pastLimit`. Without a starting point there is nothing to compare. */
+  const hopeless = (isStart: boolean): NotChecked[] => (isStart
+    ? [...pastLimit.values()].filter((p) => p.tries >= MOST_TRIES).map((p) => p.entry)
+    : starting.notChecked.filter(isPastLimit));
+
+  const rest = (times: number): void => { restUntil = performance.now() + Math.min(took * times, timing.longestRest); };
+
+  /** `isStart`: this reading becomes a starting point. */
+  const read = async (isStart: boolean): Promise<Reading> => {
+    const skipped = hopeless(isStart);
     const pending = firstMove;
     // Cleared before reading: what moves during a reading may be too late for it, and needs another one.
     firstMove = null;
     const began = performance.now();
     set({ reading: true });
     try {
-      const reading = await reader.read({ muted: state.muted });
+      const reading = withReasons(await reader.read({ muted: [...state.muted, ...skipped.map((n) => n.table)], noTimeLimit }), skipped, state.muted);
+      if (isStart) countTries(reading);
       set({ reading: false, error: null });
       return reading;
     } catch (e) {
@@ -100,11 +124,17 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
       set({ reading: false, error: e instanceof Error ? e.message : 'The database could not be read. Try again.' });
       throw e;
     } finally {
-      const took = performance.now() - began;
-      restUntil = performance.now() + took * REST;
+      took = performance.now() - began;
+      // No rest after a starting point: the user is about to click.
+      rest(isStart ? 0 : 1);
       slowReadings = took <= timing.quickReading ? 0 : slowReadings + 1;
       if (!reader.openSignal) set({ watching: slowReadings < MOST_SLOW ? 'timer' : 'off' });
     }
+  };
+  const countTries = ({ notChecked }: Reading): void => {
+    const before = new Map(pastLimit);
+    pastLimit.clear();
+    for (const entry of notChecked.filter(isPastLimit)) pastLimit.set(tableId(entry.table), { entry, tries: (before.get(tableId(entry.table))?.tries ?? 0) + 1 });
   };
   const begin = (start: Reading): void => {
     starting = start;
@@ -112,12 +142,14 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
     set({ start: { at: start.at, tables: start.tables.length, notChecked: start.notChecked }, action: null });
   };
   const check = async (asked: boolean): Promise<void> => {
-    const now = await read();
-    set({ action: add(now, asked) });
+    const now = await read(false);
+    const action = add(now, asked);
+    if (action?.newsAt !== now.at) rest(REST);
+    set({ action });
   };
   /** A result that can't be trusted is not shown, and neither is the one before it: it is out of date. */
   const add = (now: Reading, asked: boolean): Action | null => {
-    try { return explainMuted(log.add(now, asked), state.muted); } catch (e) {
+    try { return explain(log.add(now, asked), starting, state.muted); } catch (e) {
       set({ error: (e as Error).message });
       return null;
     }
@@ -127,7 +159,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
     // One look more than half: a save in the last moment must be noticed before the half ends.
     await sleep(timing.quietWatch / 2 + timing.look);
     if (firstMove === null && state.watching === 'signal') return { end: from, changed: new Set() };
-    const end = await read();
+    const end = await read(true);
     let changed = new Set<string>();
     try { changed = new Set(trusted(from, end).changes.map((c) => tableId(c.table))); } catch { /* the first result will say so */ }
     return { end, changed };
@@ -141,7 +173,9 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
         found: () => set({ watching: 'signal' }),
       }, timing, sleep, stop.signal);
     }
-    const first = await quietHalf(await read());
+    const opening = await read(true);
+    mustExist(patientWith, opening);
+    const first = await quietHalf(opening);
     const second = await quietHalf(first.end);
     for (const table of first.changed) if (second.changed.has(table)) restless.add(table);
     background = new Set(restless);
@@ -187,7 +221,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
     checkNow: () => inTurn(() => check(true)),
     startNext: () => inTurn(async () => {
       // One reading closes this action and opens the next, so no change can fall in between.
-      const closing = await read();
+      const closing = await read(true);
       const previous = add(closing, true);
       // From here on, an error of the closing result is about the finished action, not about the new one.
       set({ previous, previousError: previous === null ? state.error : null, error: null });
@@ -210,7 +244,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
       const action = log.again();
       const { previous } = state;
       set({
-        action: action && state.action && explainMuted(action, state.muted),
+        action: action && state.action && explain(action, starting, state.muted),
         previous: previous && { ...previous, background: previous.background.map((b, i) => b && tableId(previous.result.changes[i]!.table) !== id) },
       });
       return true;
@@ -219,10 +253,25 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING): Se
   };
 }
 
-/** A table that was muted when the action began has no starting point, even if it is read again now. */
-function explainMuted(action: Action, muted: readonly TableRef[]): Action {
-  const now = new Set(muted.map(tableId));
-  const notChecked = action.result.notChecked.map((n) => (n.code === 'muted' && !now.has(tableId(n.table))
-    ? { ...n, reason: 'muted by you when this action started; it is checked again from the next action' } : n));
+const isPastLimit = ({ code }: NotChecked): boolean => code === 'too-large' || code === 'too-slow';
+
+/** Tables we left out ourselves keep the reason that made us do it. Those that the user muted are the user's choice. */
+function withReasons(reading: Reading, skipped: readonly NotChecked[], muted: readonly TableRef[]): Reading {
+  const own = new Set(muted.map(tableId));
+  const reasons = new Map(skipped.map((n) => [tableId(n.table), n]));
+  return { ...reading, notChecked: reading.notChecked.map((n) => (own.has(tableId(n.table)) ? n : reasons.get(tableId(n.table)) ?? n)) };
+}
+
+/** Adds to a reason what the user can do about it, which depends on when it began. */
+function explain(action: Action, start: Reading, muted: readonly TableRef[]): Action {
+  const mutedNow = new Set(muted.map(tableId));
+  const lockedAtStart = new Set(start.notChecked.filter((n) => n.code === 'locked').map((n) => tableId(n.table)));
+  const notChecked = action.result.notChecked.map((n): NotChecked => {
+    const id = tableId(n.table);
+    // It has no starting point, even if it is read again now.
+    if (n.code === 'muted' && !mutedNow.has(id)) return { ...n, reason: 'you chose to stop checking it when this action started; it is checked again from the next action' };
+    if (n.code === 'locked') return { ...n, reason: `${n.reason}; ${lockedAtStart.has(id) ? 'it is tried again from the next action' : 'press "Check now" to try again'}` };
+    return n;
+  });
   return { ...action, result: { ...action.result, notChecked } };
 }

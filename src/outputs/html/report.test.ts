@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { shopResult, t } from '../../../test/fixtures/shop.ts';
-import type { Change, Result, Value } from '../../core/result.ts';
+import type { Change, NotCheckedCode, Result, Value } from '../../core/result.ts';
 import { prepareSave, type SavedResult } from '../../privacy/index.ts';
 import { REPORT_FILE, reportHtml, tableOrder } from './index.ts';
 
@@ -97,6 +97,30 @@ test('if only tables that were already changing changed, the headline says so', 
   assert.doesNotMatch(page, /Not counted here|In short| Details /);
   assert.match(page, /How to read the details.*These tables also changed before the action/);
   assert.match(plain(inBackground(only([shopResult.changes[1]!]), 'stock')), /1 row changed, only in 1 table that was already changing/);
+});
+
+test('if nothing could be checked, the title says so and the reasons follow at once', () => {
+  const lost = (...codes: NotCheckedCode[]): Result => only([], { checked: [], notChecked: codes.map((code, i) => ({ table: t(`t${i}`), code, reason: 'x' })) });
+  const one = file(lost('locked', 'locked'));
+  assert.match(one, /<title>Nothing could be checked<\/title>/);
+  assert.match(plain(one), /^ *Nothing could be checked Nothing could be checked This report can't say whether anything changed\. The reason: Another program had locked it\. This report was meant to compare/);
+  assert.match(plain(file(lost('failed', 'locked', 'locked'))), /The reason: 2 tables: Another program had locked it\. 1 table: Reading it failed\. /);
+  for (const html of [one, file(lost())]) assert.doesNotMatch(plain(html), /No rows changed|did not change|All values are hidden|Every table/);
+  assert.doesNotMatch(plain(one), /rows were different/);
+  assert.match(plain(file(lost())), /^ *The database had no tables to check /);
+});
+
+test('rows that arrived later are marked wherever they are named', () => {
+  const { report } = prepareSave(shopResult, [], [false, true, true, false]).preview([]);
+  const page = plain(reportHtml(report));
+  assert.match(page, /2 rows arrived later than the first changes\. They may belong to the action, or come from something else, such as a background job\./);
+  assert.match(page, /added orders , emails \(2 rows, 1 arrived later\) ~ changed stock \(arrived later\): quantity/);
+  assert.match(page, /emails \+ 2 rows added 1 arrived later refers to/);
+  // The two emails look alike but for the mark, so they are not merged.
+  assert.equal(page.match(/added emails row \d , arrived later Hidden/g)!.length, 1);
+  assert.equal(page.match(/added emails row \d Hidden/g)!.length, 1);
+  assert.match(page, /changed stock row 1 , arrived later/);
+  assert.doesNotMatch(plain(file(shopResult)), /arrived later/);
 });
 
 test('a note about a table without a key stays with its rows', () => {

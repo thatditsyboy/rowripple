@@ -10,6 +10,7 @@ For apps you didn't write, on a local Postgres or SQLite. Read-only.
   npx rowripple run -- npm test   show which rows a command changed
 
   --db <address>   name it yourself: --db postgres://dev@localhost:5432/shop
+  --table <name>   keep reading this Postgres table after 5 seconds
   --version        show the version of RowRipple
 
 Good to know (all limits: npx rowripple limits):
@@ -40,6 +41,7 @@ For a pipe, start a shell yourself: -- sh -c "a | b"
 
   --db <address>      Postgres address or SQLite file. Without it, RowRipple
                       looks for one and asks.
+  --table <name>      keep reading this Postgres table after 5 seconds
   --json <file>       also write the whole result as JSON, with real values
   --json -            write it to standard output; what the command prints there
                       then goes to standard error

@@ -44,6 +44,7 @@ export function terminalOn(keyboard: Keyboard, screen: Screen): Terminal {
       keyboard.pause(); // an open keyboard would keep the program running
     },
     async ask(question, hidden) {
+      setRaw(true); // the question before this one has given the keyboard back
       if (!(await untilQuiet())) return null;
       return new Promise((resolve) => {
         // Editing redraws the last line, so readline itself must know the question.

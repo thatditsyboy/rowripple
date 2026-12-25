@@ -34,6 +34,8 @@ test('help shows the most important limits and where to find the rest', async ()
   const flat = HELP.replace(/\s+/g, ' ');
   LIMITS.forEach(({ text }, i) => assert.equal(flat.includes(text), i < IN_HELP, text));
   assert.equal(IN_HELP, 3);
+  assert.ok(LIMITS.length <= 14, 'nobody reads a longer list');
+  for (const topic of [/only on a Mac and with Postgres 17/, /added or dropped/, /renamed or replaced/, /without a primary key/, /sequences/, /large objects/, /PgBouncer/]) assert.ok(LIMITS.some(({ text }) => topic.test(text)), String(topic));
   assert.match(HELP, /npx rowripple limits/);
   const all = await rowripple(['limits']);
   assert.deepEqual([all.code, all.out, all.err], [0, limitsText(), '']);

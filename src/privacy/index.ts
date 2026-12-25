@@ -9,3 +9,4 @@ export {
   assertSaved, SAVED_FORMAT,
   type SavedCell, type SavedColumn, type SavedFinding, type SavedLink, type SavedResult, type SavedRow, type SavedTable, type SavedUnmatched,
 } from './saved.ts';
+export { aboutLateRows, headlineOf, whyNothingChecked } from './words.ts';

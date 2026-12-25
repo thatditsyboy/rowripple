@@ -14,6 +14,8 @@ export type Next =
 
 const USE_DB = 'npx rowripple --db postgres://USER:PASSWORD@localhost:5432/NAME';
 
+const PASTE = 'Paste the address of the local database to read (it stays hidden), or press Enter to stop: ';
+
 /** A choice of one key, on one screen. */
 const MOST_CHOICES = 9;
 
@@ -22,13 +24,12 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   const shown = candidates.slice(0, MOST_CHOICES);
   const lines = (sentences: readonly string[]): string => sentences.slice(0, MOST_CHOICES).map((sentence) => `${sentence}\n`).join('');
   const notes = lines(first ? refused : [...refused, ...unclear]);
-  if (!first && refused.length > 0) return { kind: 'stop', message: notes };
-  const nothing = `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (here, in apps/* and in packages/*).\nRowRipple looked in ${printable(folder)}. If that is not the app's folder, go there and try again.\n`;
+  const nothing = refused.length > 0 && !first ? notes : `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (here, in apps/* and in packages/*).\nRowRipple looked in ${printable(folder)}. If that is not the app's folder, go there and try again.\n`;
   if (!interactive) {
     const list = shown.map((c) => `Found in ${c.source}: ${c.label}.\n`).join('');
     return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. Say which database to read: ${USE_DB}\n` };
   }
-  if (!first) return { kind: 'type', question: `${nothing}To see RowRipple on a small demo shop instead: npx rowripple demo\nPaste the address of your local database (it stays hidden), or press Enter to stop: ` };
+  if (!first) return { kind: 'type', question: `${nothing}To see RowRipple on a small demo shop instead: npx rowripple demo\n${PASTE}` };
   const hidden = copies > 0 ? `Not offered: ${copies} test, shadow or replica ${copies === 1 ? 'database' : 'databases'}. Use --db for those.\n` : '';
   if (candidates.length === 1) {
     const found = `${notes}${hidden}Found in ${first.source}: ${first.label}.`;
@@ -37,7 +38,7 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   }
   const list = shown.map((c, i) => `  ${i + 1}. ${c.label} (${c.source})\n${c.doubt === undefined ? '' : `     ${c.doubt}\n`}`).join('');
   const more = candidates.length > shown.length ? `  ${candidates.length - shown.length} more are not shown. Use --db for those.\n` : '';
-  return { kind: 'choose', question: `${notes}${hidden}Found ${candidates.length} databases:\n${list}${more}Which one should RowRipple read? [1-${shown.length}, Enter to stop] ` };
+  return { kind: 'choose', question: `${notes}${hidden}Found ${candidates.length} databases:\n${list}${more}Which one should RowRipple read? [1-${shown.length}, Enter for none] ` };
 }
 
 export interface Options {
@@ -59,7 +60,7 @@ async function choose(options: Options, screen: Terminal): Promise<Database | nu
   const { db, folder = process.cwd(), env = process.env } = options;
   const localhost = await (options.localhost ?? localhostAddresses)();
   const use = (text: string, where: string): Database | null => {
-    const read = readAddress(text, where, folder, env, localhost);
+    const read = readAddress(text, where, folder, env, localhost, true);
     screen.write('refused' in read ? `${read.refused}\n` : `Using ${read.label}.\n`);
     return 'refused' in read ? null : read.database;
   };
@@ -68,12 +69,22 @@ async function choose(options: Options, screen: Terminal): Promise<Database | nu
   const found = search(folder, env, localhost);
   const next = decide(found, screen.interactive, folder);
   if (next.kind === 'stop') { screen.write(next.message); return null; }
-  const answer = (await screen.ask(next.question, next.kind === 'type'))?.trim();
-  if (next.kind === 'type' && answer) return use(answer, 'That address');
-  const chosen = next.kind === 'confirm' && answer !== undefined && (/^y(?:es)?$/i.test(answer) || (answer === '' && next.enterIsYes)) ? found.candidates[0]
-    : next.kind === 'choose' && /^[1-9]$/.test(answer ?? '') ? found.candidates[Number(answer) - 1] : undefined;
-  if (!chosen) screen.write(`Stopped. Nothing was read. To name a database yourself: ${USE_DB}\n`);
-  return chosen?.database ?? null;
+  const ask = async (question: string, hidden: boolean): Promise<string | undefined> => (await screen.ask(question, hidden))?.trim();
+  if (next.kind !== 'type') {
+    const answer = await ask(next.question, false);
+    const chosen = next.kind === 'confirm' && answer !== undefined && (/^y(?:es)?$/i.test(answer) || (answer === '' && next.enterIsYes)) ? found.candidates[0]
+      : next.kind === 'choose' && /^[1-9]$/.test(answer ?? '') ? found.candidates[Number(answer) - 1] : undefined;
+    if (chosen) return chosen.database;
+    if (answer === undefined) return stopped(screen);
+  }
+  // Also after a "no": the help promises that somebody who waits can paste an address here.
+  const address = await ask(next.kind === 'type' ? next.question : PASTE, true);
+  return address ? use(address, 'That address') : stopped(screen);
+}
+
+function stopped(screen: Terminal): null {
+  screen.write('Stopped. Nothing was read.\n');
+  return null;
 }
 
 /** In this computer's own order, so that RowRipple reaches the same server as the app. */

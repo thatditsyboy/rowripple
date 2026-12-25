@@ -1,4 +1,4 @@
-import { assertSaved, tableName, type SavedCell, type SavedColumn, type SavedLink, type SavedResult, type SavedRow, type SavedTable } from '../../privacy/index.ts';
+import { aboutLateRows, assertSaved, headlineOf, tableName, whyNothingChecked, type SavedCell, type SavedColumn, type SavedLink, type SavedResult, type SavedRow, type SavedTable } from '../../privacy/index.ts';
 import { REPORT_STYLE } from './style.ts';
 
 export { COLOURS, REPORT_STYLE } from './style.ts';
@@ -49,7 +49,9 @@ ${report.unmatched.filter((u) => ids.has(idOf(u.table))).map((u) => `<p class="b
     const ids = new Set(some.map((g) => idOf(g.table)));
     return report.findings.filter((f) => ids.has(idOf(f.table))).map((f) => `<div class="box look"><p><b>Look here:</b> ${text(f.message)} <a href="#${place.get(idOf(f.table))}">See the rows</a></p></div>`).join('');
   };
-  const title = headline(own, other);
+  const title = headlineOf(report);
+  const nothing = whyNothingChecked(report);
+  const late = aboutLateRows(report);
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -57,10 +59,12 @@ ${report.unmatched.filter((u) => ids.has(idOf(u.table))).map((u) => `<p class="b
 <meta name="referrer" content="no-referrer"><meta name="robots" content="noindex">
 <title>${title}</title><style>${REPORT_STYLE}</style></head><body><main>
 <h1>${title}</h1>
-<p class="lead">This report compares an app's database just before and just after one action, such as pressing a button. It shows which rows were different afterwards.</p>
-${own.length === 0 || other.length === 0 ? '' : `<p class="lead">Not counted here: ${count(rowsIn(other), 'row')} in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action. <a href="#already">They are listed apart.</a></p>
-`}<p class="lead">${shown.length === 0 ? '<strong>All values are hidden.</strong> You see which tables and columns were touched, but not what is in them.'
-    : `<strong>Values are shown in ${count(shown.length, 'column')}:</strong> ${list(shown)}. All others are hidden.`}</p>
+${nothing === null ? '' : `<p class="lead"><strong>${nothing}</strong></p>
+`}<p class="lead">This report ${nothing === null ? 'compares' : 'was meant to compare'} an app's database just before and just after one action, such as pressing a button. ${nothing === null ? 'It shows which rows were different afterwards.' : ''}</p>
+${late === null ? '' : `<p class="lead">${late} Look for "arrived later".</p>
+`}${own.length === 0 || other.length === 0 ? '' : `<p class="lead">Not counted here: ${count(rowsIn(other), 'row')} in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action. <a href="#already">They are listed apart.</a></p>
+`}${groups.length === 0 ? '' : `<p class="lead">${shown.length === 0 ? '<strong>All values are hidden.</strong> You see which tables and columns were touched, but not what is in them.'
+    : `<strong>Values are shown in ${count(shown.length, 'column')}:</strong> ${list(shown)}. All others are hidden.`}</p>`}
 ${findings(own)}
 ${own.length === 0 ? '' : `<h2>In short</h2>
 ${shortly(own, link)}`}
@@ -73,7 +77,7 @@ ${other.length === 0 ? '' : `<h2 id="already">Already changing before the action
 ${findings(other)}
 ${details(other)}`}
 <h2>What was checked</h2>
-${report.notChecked.length === 0 ? '<p>Every table was checked.</p>' : `<p><strong>${count(report.notChecked.length, 'table')} could not be compared.</strong> Whether anything changed there is not known:</p><ul>${report.notChecked.map((n) => `<li>${name(nameOf(n.table))}: ${text(n.reason)}</li>`).join('')}</ul>`}
+${report.checked.length + report.notChecked.length === 0 ? '<p>There was no table.</p>' : report.notChecked.length === 0 ? '<p>Every table was checked.</p>' : `<p><strong>${count(report.notChecked.length, 'table')} could not be compared.</strong> Whether anything changed there is not known:</p><ul>${report.notChecked.map((n) => `<li>${name(nameOf(n.table))}: ${text(n.reason)}</li>`).join('')}</ul>`}
 ${same.length === 0 ? '' : `<details class="box"><summary>${count(same.length, 'table')} ${same.length === 1 ? 'was' : 'were'} checked and did not change</summary><p>${same.map((t) => name(nameOf(t))).join(', ')}</p></details>`}
 ${report.views.length === 0 ? '' : `<details class="box"><summary>${count(report.views.length, 'view')}, which ${report.views.length === 1 ? 'holds' : 'hold'} no rows of ${report.views.length === 1 ? 'its' : 'their'} own</summary><p>${report.views.map((t) => name(nameOf(t))).join(', ')}</p></details>`}
 <h2>What this report can't tell</h2>
@@ -86,19 +90,13 @@ ${report.views.length === 0 ? '' : `<details class="box"><summary>${count(report
 
 const rowsIn = (groups: readonly Group[]): number => groups.reduce((n, g) => n + g.rows.length, 0);
 
-/** Holds no names, because it is also the title of the browser tab. */
-function headline(own: readonly Group[], other: readonly Group[]): string {
-  if (own.length > 0) return `${count(rowsIn(own), 'row')} changed in ${count(own.length, 'table')} during one action`;
-  if (other.length === 0) return 'No rows changed in the tables that were checked';
-  return `${count(rowsIn(other), 'row')} changed, only in ${count(other.length, 'table')} that ${other.length === 1 ? 'was' : 'were'} already changing before the action`;
-}
-
 function tableHtml({ table, rows, pointsTo, pointedBy }: Group, id: string, link: (t: SavedTable) => string): string {
   const kinds = (['added', 'changed', 'removed'] as const).map((kind) => ({ kind, n: rows.filter((r) => r.kind === kind).length })).filter(({ n }) => n > 0);
   const relation = [pointsTo.length > 0 ? `refers to ${list(pointsTo.map(link))}` : '', pointedBy > 0 ? `${count(pointedBy, 'other table')} here ${pointedBy === 1 ? 'refers' : 'refer'} to it` : ''].filter(Boolean).join('; ');
+  const late = rows.filter((r) => r.late).length;
   const entries = mergeAlike(rows);
   const cut = entries.slice(MOST_ROWS).reduce((n, e) => n + e.length, 0);
-  return `<section class="table" id="${id}"><header><h3>${name(nameOf(table))}</h3>${kinds.map(({ kind, n }) => `<span class="${kind}">${KINDS[kind][0]} ${count(n, 'row')} ${kind}</span>`).join('')}${relation && `<span class="dim">${relation}</span>`}</header>
+  return `<section class="table" id="${id}"><header><h3>${name(nameOf(table))}</h3>${kinds.map(({ kind, n }) => `<span class="${kind}">${KINDS[kind][0]} ${count(n, 'row')} ${kind}</span>`).join('')}${late === 0 ? '' : `<span class="dim">${late.toLocaleString('en')} arrived later</span>`}${relation && `<span class="dim">${relation}</span>`}</header>
 ${entries.slice(0, MOST_ROWS).map(rowHtml).join('')}${cut === 0 ? '' : `<p class="row dim">${count(cut, 'more row')} changed in this table. They are not in this file.</p>`}</section>`;
 }
 
@@ -108,7 +106,11 @@ function shortly(groups: readonly Group[], link: (t: SavedTable) => string): str
     const some = groups.map(({ table, rows }) => ({ table, rows: rows.filter((r) => r.kind === kind) })).filter(({ rows }) => rows.length > 0);
     return some.length === 0 ? '' : `<dt><span class="kind ${kind}">${KINDS[kind]}</span></dt><dd>${some.map(({ table, rows }) => `${link(table)}${detail(rows)}`).join(between)}</dd>`;
   };
-  const howMany = (rows: readonly SavedRow[]): string => (rows.length === 1 ? '' : ` (${rows.length.toLocaleString('en')} rows)`);
+  const howMany = (rows: readonly SavedRow[]): string => {
+    const late = rows.filter((r) => r.late).length;
+    const said = [rows.length === 1 ? '' : `${rows.length.toLocaleString('en')} rows`, late === 0 ? '' : late === rows.length ? 'arrived later' : `${late.toLocaleString('en')} arrived later`].filter(Boolean);
+    return said.length === 0 ? '' : ` (${said.join(', ')})`;
+  };
   const columns = (rows: readonly SavedRow[]): string => `${howMany(rows)}: ${[...new Set(rows.flatMap((r) => r.columns.filter((c) => c.changed).map((c) => c.column)))].map(name).join(', ')}`;
   return `<dl class="words">${line('added', howMany, ', ')}${line('changed', columns, '<br>')}${line('removed', howMany, ', ')}</dl>`;
 }
@@ -117,7 +119,7 @@ function shortly(groups: readonly Group[], link: (t: SavedTable) => string): str
 function mergeAlike(rows: readonly SavedRow[]): SavedRow[][] {
   const alike = new Map<string, SavedRow[]>();
   for (const row of rows) {
-    const id = row.columns.some(isShown) ? row.label : JSON.stringify([row.kind, row.columns]);
+    const id = row.columns.some(isShown) ? row.label : JSON.stringify([row.kind, row.late, row.columns]);
     const others = alike.get(id);
     if (others) others.push(row);
     else alike.set(id, [row]);
@@ -126,7 +128,7 @@ function mergeAlike(rows: readonly SavedRow[]): SavedRow[][] {
 }
 
 function rowHtml(rows: readonly SavedRow[]): string {
-  const [{ kind, columns, label }] = rows as [SavedRow];
+  const [{ kind, columns, label, late }] = rows as [SavedRow];
   const named = rows.length === 1 ? text(label) : rows.length === 2 ? `${text(label)} and ${text(rows[1]!.label)}` : `${count(rows.length, 'row')} with the same pattern`;
   const cells = columns.filter((c) => (kind === 'changed' ? c.changed || isShown(c) : isShown(c)));
   const rest = columns.filter((c) => !cells.includes(c));
@@ -134,7 +136,7 @@ function rowHtml(rows: readonly SavedRow[]): string {
     const some = rest.filter((c) => (c.after.state === 'absent' ? c.before : c.after).state === state).map((c) => name(c.column));
     return some.length === 0 ? '' : `<p class="rest">${what}: ${some.join(', ')}</p>`;
   };
-  return `<div class="row"><p><span class="kind ${kind}">${KINDS[kind]}</span> <span class="dim">${named}</span></p>${
+  return `<div class="row"><p><span class="kind ${kind}">${KINDS[kind]}</span> <span class="dim">${named}${late ? ', arrived later' : ''}</span></p>${
     cells.length === 0 ? '' : `<dl class="cells">${cells.map((c) => cellHtml(c, kind)).join('')}</dl>`}${
     kind === 'changed' ? naming('Key, not changed and hidden', 'set') : `${naming('Hidden', 'set')}${naming('Empty', 'missing')}`}</div>`;
 }

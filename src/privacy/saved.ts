@@ -37,6 +37,8 @@ export interface SavedRow {
   readonly kind: 'added' | 'removed' | 'changed';
   /** True if the table was already changing before the action. It says nothing about this row or when that was. */
   readonly background: boolean;
+  /** True if the row was first seen after the first changes of the action. How much later is never said. */
+  readonly late: boolean;
   /** Every column of an added or removed row. For a changed row, only its key and what changed. */
   readonly columns: readonly SavedColumn[];
 }

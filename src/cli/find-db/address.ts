@@ -25,8 +25,9 @@ export const isLoopback = (ip: string): boolean => net.isIP(ip) !== 0 && !ip.inc
  * Works out where an address leads and refuses anything that isn't on this computer.
  * `where` starts the sentence of a refusal, such as "The address in .env". Nothing is contacted.
  * `localhost` holds the IP addresses that this computer uses for that name.
+ * `isExact` is for an address that a person typed: a path without a scheme then means that very file.
  */
-export function readAddress(text: string, where: string, folder: string, env: Env, localhost: readonly string[] = LOOPBACK): Read {
+export function readAddress(text: string, where: string, folder: string, env: Env, localhost: readonly string[] = LOOPBACK, isExact = false): Read {
   const address = text.trim();
   const other = OTHER.exec(address);
   if (other) return { refused: `${where} is for ${other[1]!.toLowerCase()}, which RowRipple can't read. It needs a direct Postgres address, such as ${EXAMPLE}.` };
@@ -39,8 +40,9 @@ export function readAddress(text: string, where: string, folder: string, env: En
   const parts = uriParts(address) ?? keywordParts(address);
   if (parts) return postgres(parts, where, env, localhost);
   if (!address.includes('://') && !isNetworkPath(address)) {
+    const file = path.resolve(folder, address);
     const looksLikePath = /^\.{0,2}\/|\.(?:db3?|sqlite3?)$/i.test(address);
-    if (looksLikePath || realFile(path.resolve(folder, address)).length > 0) return sqliteFile([address], where, folder);
+    if (looksLikePath || realFile(file).length > 0) return sqliteFile([address], where, folder, isExact ? [file] : undefined);
   }
   return malformed(where);
 }
@@ -164,11 +166,10 @@ function accountName(): string {
   try { return os.userInfo().username; } catch { return 'postgres'; } // a container can run without an account
 }
 
-function sqliteFile(names: readonly string[], where: string, folder: string): Read {
+function sqliteFile(names: readonly string[], where: string, folder: string, places = names.flatMap((name) => sqlitePlaces(name, folder))): Read {
   if (names.some((name) => name === '' || name === '//' || name.includes(':memory:'))) {
     return { refused: `${where} is for a SQLite database in memory, which only the app itself can see. RowRipple needs one that is saved in a file.` };
   }
-  const places = names.flatMap((name) => sqlitePlaces(name, folder));
   const files = [...new Set(places.flatMap(realFile))];
   if (files.length > 1) return { refused: `${where} fits two SQLite files. Pass the path of the right one: npx rowripple --db ./path/to/file.db` };
   if (files.length === 0 && places.some((place) => existsSync(place))) return { refused: `${where} leads to something that is not a file, such as a folder. Pass the path of the SQLite file itself: npx rowripple --db ./path/to/file.db` };

@@ -35,7 +35,7 @@ async function run(folder: string, answers: (string | null)[] | null, options: O
     },
   });
   assert.ok(!screen.includes(SECRET), screen);
-  assert.ok(asked.length <= 1, 'asked more than once');
+  assert.ok(asked.length <= 2, 'asked too often');
   return { database, screen, asked };
 }
 const nameOf = (d: Database | null): string | undefined => (d?.kind === 'postgres' ? d.database : d?.file);
@@ -99,7 +99,7 @@ test('a refused address is mentioned next to a usable one, and alone it stops', 
   const both = await run(folderWith(t, { '.env.local': `DATABASE_URL=${url('live', 'db.example.com')}`, '.env': `DATABASE_URL=${url('shop')}` }), ['']);
   assert.match(both.screen, /^The address in \.env\.local leads to db\.example\.com[^]*Found in \.env: shop/);
   const alone = await run(folderWith(t, { '.env': `DATABASE_URL=${url('shop', 'db:5432')}` }), ['']);
-  assert.deepEqual([alone.database, alone.asked], [null, []]);
+  assert.deepEqual([alone.database, alone.asked], [null, [true]], 'it offers the hidden question');
   assert.match(alone.screen, /only inside Docker/);
 });
 
@@ -336,4 +336,47 @@ test('typing is kept off the screen from before the search until the end', { tim
   assert.deepEqual(atSearch, [true]);
   assert.equal(keyboard.raw.at(-1), false);
   assert.ok(keyboard.isPaused());
+});
+
+test('a "no" leads to the hidden question for an address, and Enter stops', async (t) => {
+  const one = folderWith(t, { '.env': `DATABASE_URL=${url('found')}` });
+  const several = folderWith(t, { '.env': `A=${url('a')}\nB=${url('b')}` });
+  const copy = folderWith(t, { '.env': `TEST_DATABASE_URL=${url('x')}` });
+  for (const [folder, no] of [[one, 'n'], [several, ''], [several, '7'], [copy, '']] as const) {
+    const pasted = await run(folder, [no, url('mine')]);
+    assert.equal(nameOf(pasted.database), 'mine');
+    assert.deepEqual(pasted.asked, [false, true], 'only the second question hides what is typed');
+    assert.match(pasted.screen, /Paste the address of the local database to read \(it stays hidden\), or press Enter to stop: Using mine on/);
+    const left = await run(folder, [no, '']);
+    assert.equal(left.database, null);
+    assert.match(left.screen, /Stopped\. Nothing was read\.\n$/);
+  }
+  assert.deepEqual((await run(one, [null, url('mine')])).asked, [false], 'Ctrl+C stops at once');
+});
+
+test('a path after --db or pasted means exactly that file; in .env it keeps its other meanings', async (t) => {
+  const files = { 'dev.db': '', 'prisma/dev.db': '', 'prisma/only.db': '' };
+  const folder = folderWith(t, files);
+  assert.equal(nameOf((await run(folder, null, { db: './dev.db' })).database), path.join(folder, 'dev.db'));
+  assert.equal(nameOf((await run(folder, ['./dev.db'])).database), path.join(folder, 'dev.db'));
+  const missing = await run(folder, null, { db: './only.db' });
+  assert.equal(missing.database, null);
+  assert.match(missing.screen, /isn't there/);
+  assert.equal(nameOf((await run(folder, null, { db: 'file:./only.db' })).database), path.join(folder, 'prisma/only.db'));
+  assert.equal(nameOf((await run(folderWith(t, { ...files, '.env': 'DATABASE_URL=only.db' }), ['y'])).database)?.endsWith('prisma/only.db'), true);
+});
+
+test('the hidden question hides typing also after another question', { timeout: 10_000 }, async () => {
+  const { keyboard, shown, terminal } = desk();
+  const first = terminal.ask('Read it? ', false);
+  await until(() => shown().includes('Read it?'));
+  keyboard.write('n\r');
+  assert.equal(await first, 'n');
+  const before = keyboard.raw.length;
+  const second = terminal.ask('Paste: ', true);
+  assert.deepEqual(keyboard.raw.slice(before), [true], 'the keyboard must be silent before the question appears');
+  await until(() => shown().includes('Paste:'));
+  keyboard.write('hunter2\r');
+  assert.equal(await second, 'hunter2');
+  assert.ok(!shown().includes('hunter2'));
 });

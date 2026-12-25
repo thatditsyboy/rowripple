@@ -106,7 +106,7 @@ export async function connect(database: PostgresDatabase, host: string): Promise
     // SHOW looks nothing up by name, unlike a query.
     const { rows } = await client.query<{ server_version_num: string }>('SHOW server_version_num');
     client.version = Math.floor(Number(rows[0]!.server_version_num) / 10_000);
-    if (client.version < OLDEST_VERSION) throw new TooOld(`This is Postgres ${client.version}. RowRipple needs version ${OLDEST_VERSION} or newer.`);
+    if (client.version < OLDEST_VERSION) throw new TooOld(`This is Postgres ${client.version}. RowRipple needs version ${OLDEST_VERSION} or newer. Use a newer Postgres for this app, if it allows that.`);
     return client;
   } catch (e) {
     await client.end().catch(() => {});
@@ -117,14 +117,14 @@ export async function connect(database: PostgresDatabase, host: string): Promise
 /** Never repeats the driver's message, which may hold private parts of the address. */
 function explain(e: unknown, { port, user, database }: PostgresDatabase, host: string): string {
   if (e instanceof TooOld) return e.message;
-  if (e instanceof NoPassword) return `Postgres asks for the password of user "${user}", but none was given. Add it to the address.`;
+  if (e instanceof NoPassword) return `Postgres asks for the password of user "${user}", but none was given. Add it to the address, as in postgres://USER:PASSWORD@localhost:5432/NAME.`;
   const code = codeOf(e);
   const place = host.startsWith('/') ? host : `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
   switch (code) {
-    case 'ECONNREFUSED': case 'ENOENT': return `No database answers at ${place}. Start it, or check the address.`;
-    case '28P01': return `Postgres refused the password for user "${user}". Check the address.`;
+    case 'ECONNREFUSED': case 'ENOENT': return `No database answers at ${place}. Start it (with Docker: "docker compose up"), or correct the port in the address.`;
+    case '28P01': return `Postgres refused the password for user "${user}". Correct it where the address comes from, for example in the app's .env file.`;
     case '28000': return `Postgres does not let user "${user}" in. Check the address and the server's access rules.`;
-    case '3D000': return `There is no database called "${database}" at ${place}. Check the address.`;
+    case '3D000': return `There is no database called "${database}" at ${place}. Create it as the app's instructions say, or correct the name in the address.`;
     case '53300': return 'Postgres has no free connection left. Close a program that uses it, then try again.';
     case '57P03': return 'Postgres is still starting or stopping. Try again in a moment.';
     default: return `The database at ${place} could not be opened${code ? ` (error ${code})` : ''}. Check that it is Postgres and that it is running.`;
