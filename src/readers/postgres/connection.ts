@@ -1,17 +1,42 @@
 import net from 'node:net';
-import type { Client, DatabaseError } from 'pg';
+import type { Client, ClientConfig, DatabaseError } from 'pg';
 import type { PostgresDatabase } from '../../core/result.ts';
+import { RowGuard, type Source } from './guard.ts';
 
 const CONNECT_MS = 8000;
 const OLDEST_VERSION = 13;
 
+/** A connection on which nothing was set or run yet that the app could notice. */
+export interface LocalClient extends Client {
+  readonly guard: RowGuard;
+  /** The major version of the server. */
+  version: number;
+}
+
 /**
+ * Every setting lasts only until the end of the transaction. A connection pooler may hand the same server
+ * connection to the app next, and it must find it as it was.
+ *
+ * These come before anything else that Postgres could look up by name, because an app can define its own
+ * function or operator with the name of a built-in one, and that could even write.
+ *
  * row_security = off does not switch protection off: Postgres then refuses a read that a policy would
- * filter, instead of quietly returning fewer rows. The rest decides how values look as text. They are
- * fixed, so that a changed setting can neither look like a changed row nor round a small change away.
+ * filter, instead of quietly returning fewer rows. The settings after it decide how values look as text.
+ * They are fixed, so that a changed setting can neither look like a changed row nor round a small change away.
  */
-const SETTINGS = `SET default_transaction_read_only = on; SET row_security = off; SET lock_timeout = 2000; SET statement_timeout = 60000;
-  SET search_path = pg_catalog; SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET IntervalStyle = 'postgres'; SET bytea_output = 'hex'; SET extra_float_digits = 1`;
+const beginReading = (version: number): string => `BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
+  ${version >= 17 ? 'SET LOCAL transaction_timeout = 0;' : ''} SET LOCAL search_path = pg_catalog;
+  SET LOCAL statement_timeout = 60000; SET LOCAL lock_timeout = 2000; SET LOCAL idle_in_transaction_session_timeout = 0;
+  SET LOCAL row_security = off; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres';
+  SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 1; SET LOCAL lc_monetary = 'C'; SET LOCAL quote_all_identifiers = off`;
+
+/** Runs `read` in one transaction that sees one moment and in which Postgres itself refuses every write. */
+export async function inReading<T>(client: LocalClient, read: () => Promise<T>): Promise<T> {
+  await client.query(beginReading(client.version));
+  const result = await read();
+  await client.query('COMMIT');
+  return result;
+}
 
 /** Asked for by the driver only if the server wants a password. */
 class NoPassword extends Error {}
@@ -20,7 +45,7 @@ class TooOld extends Error {}
 const DirectClient = await loadDriver();
 
 /** The driver, without its habit of filling gaps from the environment of the app's folder. */
-async function loadDriver(): Promise<typeof Client> {
+async function loadDriver(): Promise<new (config: ClientConfig) => LocalClient> {
   // While loading, this variable would swap the driver for another one that isn't installed.
   // It is put back, because the app's own commands may need it.
   const native = process.env['NODE_PG_FORCE_NATIVE'];
@@ -28,6 +53,17 @@ async function loadDriver(): Promise<typeof Client> {
   const { default: pg } = await import('pg');
   if (native !== undefined) process.env['NODE_PG_FORCE_NATIVE'] = native;
   return class extends pg.Client {
+    readonly guard = new RowGuard();
+    version = 0;
+
+    constructor(config: ClientConfig) {
+      super(config);
+      // Called by the driver once it is ready to read, after encryption was agreed on.
+      const connection = this.connection as unknown as { attachListeners(stream: Source): void };
+      const attach = connection.attachListeners.bind(connection);
+      connection.attachListeners = (stream) => attach(this.guard.watch(stream));
+    }
+
     /** All that is sent on login. The driver's own version adds PGOPTIONS and PGREPLICATION. */
     getStartupConf(): Record<string, string | undefined> {
       return { user: this.user, database: this.database, application_name: 'rowripple' };
@@ -38,11 +74,12 @@ async function loadDriver(): Promise<typeof Client> {
 const loopback = new net.BlockList();
 loopback.addSubnet('127.0.0.0', 8, 'ipv4');
 loopback.addAddress('::1', 'ipv6');
-const isHere = (host: string): boolean => host.startsWith('/')
+/** On Windows, two slashes of either kind at the start can mean a folder on another computer. */
+const isHere = (host: string): boolean => (host.startsWith('/') && !/^[\\/]{2}/.test(host))
   || (net.isIP(host) !== 0 && !host.includes('%') && loopback.check(host, net.isIPv6(host) ? 'ipv6' : 'ipv4'));
 
 /** Finds the host that answers, trying the next one only if nothing listens on this one. */
-export async function connectToFirst(database: PostgresDatabase): Promise<{ client: Client; host: string }> {
+export async function connectToFirst(database: PostgresDatabase): Promise<{ client: LocalClient; host: string }> {
   const refused = database.hosts.find((host) => !isHere(host));
   if (refused !== undefined || database.hosts.length === 0) throw new Error(`RowRipple only reads databases on this computer, and "${refused ?? ''}" is not an address of it.`);
   for (const [i, host] of database.hosts.entries()) {
@@ -53,8 +90,8 @@ export async function connectToFirst(database: PostgresDatabase): Promise<{ clie
   throw new Error('unreachable');
 }
 
-/** Opens a connection on which Postgres itself refuses every write. */
-export async function connect(database: PostgresDatabase, host: string): Promise<Client> {
+/** Opens a connection and leaves it as it is: see `inReading`. */
+export async function connect(database: PostgresDatabase, host: string): Promise<LocalClient> {
   if (!isHere(host)) throw new Error(`"${host}" is not an address of this computer.`);
   const client = new DirectClient({
     host, port: database.port, user: database.user, database: database.database, ssl: database.ssl, sslnegotiation: 'postgres',
@@ -66,9 +103,10 @@ export async function connect(database: PostgresDatabase, host: string): Promise
   client.on('error', () => {});
   try {
     await client.connect();
-    const { rows } = await client.query<{ version: number }>(`SELECT pg_catalog.current_setting('server_version_num')::int / 10000 AS version`);
-    if (rows[0]!.version < OLDEST_VERSION) throw new TooOld(`This is Postgres ${rows[0]!.version}. RowRipple needs version ${OLDEST_VERSION} or newer.`);
-    await client.query(SETTINGS);
+    // SHOW looks nothing up by name, unlike a query.
+    const { rows } = await client.query<{ server_version_num: string }>('SHOW server_version_num');
+    client.version = Math.floor(Number(rows[0]!.server_version_num) / 10_000);
+    if (client.version < OLDEST_VERSION) throw new TooOld(`This is Postgres ${client.version}. RowRipple needs version ${OLDEST_VERSION} or newer.`);
     return client;
   } catch (e) {
     await client.end().catch(() => {});

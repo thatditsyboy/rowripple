@@ -1,17 +1,17 @@
-import type pg from 'pg';
 import { tableId, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
 import { readCatalog } from './catalog.ts';
-import { codeOf, connect, connectToFirst } from './connection.ts';
+import { codeOf, connect, connectToFirst, inReading, type LocalClient } from './connection.ts';
 import { Obstacle, readRows, Replaced, Room } from './rows.ts';
+import { watchSnapshot } from './signal.ts';
 
 const MEMORY_LIMIT = 500_000_000;
 const ATTEMPTS = 3;
 
 /** Connects once at the start, so that a mistake shows before the first reading. */
-export async function openPostgres(database: PostgresDatabase, memoryLimit = MEMORY_LIMIT): Promise<Reader> {
+export async function openPostgres(database: PostgresDatabase, memoryLimit = MEMORY_LIMIT): Promise<Reader & { openSignal(): Promise<ReturnType<typeof watchSnapshot>> }> {
   const { client: first, host } = await connectToFirst(database);
   await first.end();
-  const open = new Set<pg.Client>();
+  const open = new Set<LocalClient>();
   let closed = false;
 
   // Each reading has its own connection. An idle one would stop the app from recreating its database.
@@ -20,7 +20,7 @@ export async function openPostgres(database: PostgresDatabase, memoryLimit = MEM
     open.add(client);
     try {
       if (closed) throw new Error('closed');
-      return await readOnce(client, options, new Room(memoryLimit), isLast);
+      return await inReading(client, () => readOnce(client, options, new Room(memoryLimit), isLast));
     } catch (e) {
       if (e instanceof Replaced) throw e;
       throw new Error(closed ? 'The reading was stopped.' : whyStopped(e), { cause: e });
@@ -35,6 +35,12 @@ export async function openPostgres(database: PostgresDatabase, memoryLimit = MEM
       for (let n = 1; ; n++) {
         try { return await attempt(options, n === ATTEMPTS); } catch (e) { if (!(e instanceof Replaced)) throw e; }
       }
+    },
+    async openSignal() {
+      const client = await connect(database, host);
+      if (closed) { await client.end(); throw new Error('The reader is closed.'); }
+      open.add(client);
+      return watchSnapshot(client, () => open.delete(client));
     },
     async close() {
       closed = true;
@@ -52,8 +58,7 @@ function whyStopped(e: unknown): string {
     : `Postgres stopped the reading (error ${code}). Try again.`;
 }
 
-async function readOnce(client: pg.Client, { muted = [] }: ReadOptions, room: Room, isLast: boolean): Promise<Reading> {
-  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+async function readOnce(client: LocalClient, { muted = [] }: ReadOptions, room: Room, isLast: boolean): Promise<Reading> {
   // The first query fixes the moment that all the others see.
   await client.query('SELECT 1');
   const at = Date.now();
@@ -63,15 +68,17 @@ async function readOnce(client: pg.Client, { muted = [] }: ReadOptions, room: Ro
   const notChecked = catalog.notChecked.map(mute);
   const tables: TableRows[] = [];
   for (const source of catalog.sources) {
-    const { table, columns, key, roughRows } = source;
+    const { table, columns, key, roughRows, partitioned, members } = source;
     if (mutedIds.has(tableId(table))) { notChecked.push({ table, code: 'muted', reason: 'muted by you' }); continue; }
     try {
-      tables.push({ table, columns, key, rows: await readRows(client, source, room) });
+      tables.push({
+        table, columns: columns.map((c) => c.name), types: columns.map((c) => c.type), key, rows: await readRows(client, source, room),
+        ...(partitioned ? { partitions: members.slice(1).sort() } : {}),
+      });
     } catch (e) {
       if (!(e instanceof Obstacle) || (e instanceof Replaced && !isLast)) throw e;
       notChecked.push({ table, code: e.code, reason: e.message, ...(roughRows === undefined ? {} : { roughRows }) });
     }
   }
-  await client.query('COMMIT');
   return { database: 'postgres', at, tables, notChecked, links: catalog.links, views: catalog.views, notes: catalog.notes };
 }

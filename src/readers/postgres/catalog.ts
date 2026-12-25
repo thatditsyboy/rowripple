@@ -1,10 +1,14 @@
 import type pg from 'pg';
 import type { Link, NotChecked, NotCheckedCode, TableRef } from '../../core/result.ts';
 
+/** `number` is the column's place in Postgres's own list. It stays the same when a column is renamed. */
+export interface Column { readonly name: string; readonly type: string; readonly number: number }
+
 /** A table to read. `members` are the tables that hold its rows: itself, or itself and its partitions. */
 export interface Source {
   readonly table: TableRef;
-  readonly columns: readonly string[];
+  readonly oid: string;
+  readonly columns: readonly Column[];
   readonly key: readonly string[];
   readonly partitioned: boolean;
   readonly members: readonly string[];
@@ -22,14 +26,16 @@ export interface Catalog {
 interface Relation {
   oid: string; schema: string; name: string; kind: 'r' | 'p' | 'f' | 'v' | 'm';
   is_partition: boolean; is_temporary: boolean; is_filled: boolean; rough_rows: number; parent: string | null;
-  columns: string[]; key: string[];
+  columns: Column[]; key: string[];
 }
 
+// Postgres numbers its own tables below 16384. Going by schema instead would hide a table that somebody put
+// among them.
 const RELATIONS = `
 SELECT c.oid::text AS oid, n.nspname AS schema, c.relname AS name, c.relkind AS kind,
   c.relispartition AS is_partition, c.relpersistence = 't' AS is_temporary, c.relispopulated AS is_filled, c.reltuples::float8 AS rough_rows,
   (SELECT i.inhparent::text FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid AND c.relispartition LIMIT 1) AS parent,
-  COALESCE((SELECT json_agg(a.attname ORDER BY a.attnum) FROM pg_catalog.pg_attribute a
+  COALESCE((SELECT json_agg(json_build_object('name', a.attname, 'type', format_type(a.atttypid, a.atttypmod), 'number', a.attnum) ORDER BY a.attnum) FROM pg_catalog.pg_attribute a
     WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped), '[]') AS columns,
   COALESCE((SELECT json_agg(a.attname ORDER BY k.place) FROM pg_catalog.pg_index i
     CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, place)
@@ -37,7 +43,7 @@ SELECT c.oid::text AS oid, n.nspname AS schema, c.relname AS name, c.relkind AS 
     WHERE i.indrelid = c.oid AND i.indisprimary AND k.place <= i.indnkeyatts), '[]') AS key
 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm')
-  AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'
+  AND c.oid >= 16384 AND n.nspname !~ '^pg_toast'
 ORDER BY n.nspname, c.relname`;
 
 // conparentid: Postgres repeats a link for each partition; only the declared one is wanted.
@@ -57,13 +63,15 @@ ORDER BY fn.nspname, f.relname, o.conname`;
 export async function readCatalog(client: pg.Client): Promise<Catalog> {
   const { rows: relations } = await client.query<Relation>(RELATIONS);
   const { rows: links } = await client.query<{ from_schema: string; from_name: string; to_schema: string; to_name: string; from_columns: string[]; to_columns: string[] }>(LINKS);
-  const { rows: [largeObjects] } = await client.query<{ any: boolean }>('SELECT EXISTS (SELECT FROM pg_catalog.pg_largeobject_metadata) AS any');
+  const { rows: [has] } = await client.query<{ large_objects: boolean; login_trigger: boolean }>(`SELECT EXISTS (SELECT FROM pg_catalog.pg_largeobject_metadata) AS large_objects,
+    EXISTS (SELECT FROM pg_catalog.pg_event_trigger WHERE evtevent = 'login' AND evtenabled IN ('O', 'A')) AS login_trigger`);
 
   const family = familyOf(relations);
   const sources: Source[] = [];
   const notChecked: NotChecked[] = [];
   const views: TableRef[] = [];
   const notes: string[] = [];
+  if (has!.login_trigger) notes.push('This database runs a trigger at every login. RowRipple logs in for each reading, so rows that this trigger writes can be listed here too.');
   for (const r of relations) {
     const table = { schema: r.schema, name: r.name };
     if (r.kind === 'v') { views.push(table); continue; }
@@ -74,11 +82,11 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
     if (obstacle) { notChecked.push({ table, ...obstacle }); continue; }
     if (r.kind === 'p') notes.push(`${r.schema}.${r.name} is split into partitions (${members.length - 1}). Their rows are listed under ${r.schema}.${r.name}.`);
     sources.push({
-      table, columns: r.columns, key: r.key, partitioned: r.kind === 'p', members: members.map((m) => m.oid),
+      table, oid: r.oid, columns: r.columns, key: r.key, partitioned: r.kind === 'p', members: members.map((m) => m.oid),
       roughRows: r.rough_rows < 0 ? undefined : Math.round(r.rough_rows),
     });
   }
-  if (largeObjects!.any) notChecked.push({ table: { schema: 'pg_catalog', name: 'pg_largeobject' }, code: 'unsupported', reason: 'large objects are not compared' });
+  if (has!.large_objects) notChecked.push({ table: { schema: 'pg_catalog', name: 'pg_largeobject' }, code: 'unsupported', reason: 'large objects are not compared' });
   return {
     sources, notChecked, views, notes,
     links: links.map((l) => ({

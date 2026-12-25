@@ -3,11 +3,13 @@ import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
 import { test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import pg from 'pg';
 import { compare } from '../../core/compare.ts';
 import { problems, tableName, type Change, type PostgresDatabase, type Reading, type Result } from '../../core/result.ts';
-import { connect } from './connection.ts';
+import { connect, inReading } from './connection.ts';
+import { RowGuard } from './guard.ts';
 import { openPostgres } from './index.ts';
 
 const SERVER = process.env['ROWRIPPLE_TEST_PG'];
@@ -174,7 +176,10 @@ withDatabase('text settings that change in between invent nothing, and rounding 
 withDatabase('Postgres refuses every write on our connection, and a reading leaves no trace', "CREATE TABLE t(id serial PRIMARY KEY, v text); INSERT INTO t(v) SELECT 'x' FROM generate_series(1, 300)", async (db) => {
   const client = await connect(db.target, db.target.hosts[0]!);
   try {
-    for (const write of ['INSERT INTO public.t(v) VALUES (1)', 'UPDATE public.t SET v = 1', 'TRUNCATE public.t', 'CREATE TABLE public.z(i int)', "SELECT nextval('public.t_id_seq')"]) await assert.rejects(client.query(write), /read-only transaction/);
+    for (const write of ['INSERT INTO public.t(v) VALUES (1)', 'UPDATE public.t SET v = 1', 'TRUNCATE public.t', 'CREATE TABLE public.z(i int)', "SELECT nextval('public.t_id_seq')", 'SET TRANSACTION READ WRITE; DELETE FROM public.t']) {
+      await assert.rejects(inReading(client, async () => { await client.query('SELECT 1'); await client.query(write); }), /read-only transaction|must be set before any query/, write);
+      await client.query('ROLLBACK');
+    }
   } finally { await client.end(); }
   // xmin and ctid change even when a row is rewritten with the same values.
   const state = async () => (await db.sql.query(`SELECT md5(string_agg(t::text || xmin || ctid, ',' ORDER BY id)) AS rows, (SELECT last_value FROM t_id_seq) AS counter, (SELECT count(*) FROM pg_class) AS relations FROM t`)).rows[0];
@@ -308,11 +313,178 @@ test('the next host is tried only if nothing listens on the first', { skip }, as
 });
 
 test('only addresses of this computer, checked before anything is sent', async () => {
-  for (const host of ['localhost', 'db', '10.0.0.1', '0.0.0.0', '::2', '::1%lo0', '::ffff:10.0.0.1', '127.0.0.1.example.com', 'tmp/socket', '']) {
+  for (const host of ['localhost', 'db', '10.0.0.1', '0.0.0.0', '::2', '::1%lo0', '::ffff:10.0.0.1', '127.0.0.1.example.com', 'tmp/socket', '', '//server/share', '/\\server\\share', '\\/server/share', '\\\\server\\share']) {
     await assert.rejects(openPostgres(described({ hosts: ['127.0.0.1', host] })), /only reads databases on this computer/, host);
     await assert.rejects(connect(described({ port: 1 }), host), /not an address of this computer/, host);
   }
   await assert.rejects(openPostgres(described({ hosts: [] })), /only reads databases on this computer/);
   await assert.rejects(openPostgres(described({ hosts: ['/no/such/folder'] })), /^Error: No database answers at \/no\/such\/folder\./);
   await assert.rejects(openPostgres(described({ hosts: ['::1', '127.0.0.1'], port: 1 })), /^Error: No database answers at 127\.0\.0\.1:1\. Start it, or check the address\.$/);
+});
+
+/** A pooler in transaction mode: everybody shares one server connection, and nothing is reset in between. */
+async function withPooler(db: Database, run: (port: number) => Promise<void>): Promise<void> {
+  const back = new pg.Client({ host: db.target.hosts[0]!, port: db.target.port, user: db.target.user, database: db.name, password: db.target.password() });
+  back.on('error', () => {});
+  await back.connect();
+  const server = back.connection.stream as net.Socket;
+  server.removeAllListeners('data');
+  let front: net.Socket | undefined;
+  const sockets: net.Socket[] = [];
+  server.on('data', (d) => front?.write(d));
+  const pooler = net.createServer((socket) => {
+    let waiting = Buffer.alloc(0);
+    let greeted = false;
+    sockets.push(socket);
+    socket.on('error', () => {}).on('data', (d) => {
+      front = socket;
+      waiting = Buffer.concat([waiting, d]);
+      if (!greeted) {
+        greeted = true;
+        waiting = waiting.subarray(waiting.readInt32BE(0));
+        socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73])); // "logged in" and "ready"
+      }
+      while (waiting.length >= 5 && waiting.length > waiting.readInt32BE(1)) {
+        const message = waiting.subarray(0, 1 + waiting.readInt32BE(1));
+        waiting = waiting.subarray(message.length);
+        if (message[0] === 88) socket.end(); else server.write(message); // 88: goodbye, which stays with the pooler
+      }
+    });
+  }).listen(0, '127.0.0.1');
+  await once(pooler, 'listening');
+  try { await run((pooler.address() as net.AddressInfo).port); } finally { pooler.close(); for (const s of [server, ...sockets]) s.destroy(); }
+}
+
+withDatabase('behind a connection pooler, the app finds its connection as it was', 'CREATE TABLE t(id int PRIMARY KEY); INSERT INTO t VALUES (1)', async (db) => {
+  await withPooler(db, async (port) => {
+    const all = async (work?: string) => {
+      const app = new pg.Client({ host: '127.0.0.1', port, user: db.target.user, database: db.name });
+      app.on('error', () => {});
+      await app.connect();
+      if (work) await app.query(work);
+      const { rows } = await app.query("SELECT name, setting FROM pg_settings WHERE name <> 'application_name' ORDER BY name");
+      await app.end();
+      return rows;
+    };
+    const before = await all();
+    const reader = await openPostgres({ ...db.target, hosts: ['127.0.0.1'], port });
+    assert.equal((await reader.read()).tables[0]!.rows.length, 1);
+    const signal = await reader.openSignal();
+    const seen = await signal.look();
+    assert.deepEqual(await all('INSERT INTO t VALUES (2)'), before);
+    assert.notEqual(await signal.look(), seen);
+    await reader.close();
+  });
+});
+
+const ORDERS = "CREATE TABLE orders(id int PRIMARY KEY, a text, b text); INSERT INTO orders VALUES (1, 'x', 'y'), (2, 'p', 'q')";
+const MOVES: [string, string, string][] = [
+  ['a table swapped by renaming', ORDERS, 'BEGIN; CREATE TABLE next(LIKE orders INCLUDING ALL); INSERT INTO next SELECT * FROM orders; ALTER TABLE orders RENAME TO old; ALTER TABLE next RENAME TO orders; COMMIT'],
+  ['a column dropped and added again', ORDERS, "ALTER TABLE orders DROP COLUMN a; ALTER TABLE orders ADD COLUMN a text DEFAULT 'new'"],
+  ['two columns swapped by renaming', ORDERS, 'ALTER TABLE orders RENAME a TO t; ALTER TABLE orders RENAME b TO a; ALTER TABLE orders RENAME t TO b'],
+  ['a partitioned table swapped', 'CREATE TABLE orders(id int) PARTITION BY LIST (id); CREATE TABLE one PARTITION OF orders DEFAULT; INSERT INTO orders VALUES (1), (2)', 'BEGIN; CREATE TABLE next(LIKE orders); INSERT INTO next SELECT * FROM orders; ALTER TABLE orders RENAME TO old; ALTER TABLE next RENAME TO orders; COMMIT'],
+  ['a table dropped', ORDERS, 'DROP TABLE orders'], ['a column dropped', ORDERS, 'ALTER TABLE orders DROP COLUMN a'],
+];
+for (const [what, setup, move] of MOVES) {
+  withDatabase(`${what} during a reading is read again, as it is now`, setup, async (db) => {
+    let once = false;
+    await justBefore('orders', async () => { if (!once) { once = true; await db.sql.query(move); } }, async () => {
+      const during = await read(db.target);
+      const after = await read(db.target);
+      assert.deepEqual({ ...during, at: 0 }, { ...after, at: 0 });
+      assert.deepEqual(during.notChecked, []);
+    });
+    assert.ok(once);
+  });
+}
+
+withDatabase('one huge value, or a sudden run of wide rows, gives up that table only', `
+  CREATE TABLE a_huge(b bytea); INSERT INTO a_huge VALUES (decode(repeat('ab', 30000000), 'hex')); CREATE TABLE z(id int PRIMARY KEY); INSERT INTO z VALUES (1);
+  CREATE TABLE jump(id int, b text); INSERT INTO jump SELECT i, 's' FROM generate_series(1, 10100) i; INSERT INTO jump SELECT i, repeat('x', 1000000) FROM generate_series(10101, 12000) i;
+  CREATE TABLE impossible(b bytea); INSERT INTO impossible SELECT string_agg(decode(repeat('ab', 1000000), 'hex'), '') FROM generate_series(1, 600)`, async (db) => {
+  const { hosts, port, user, database } = db.target;
+  // In a process with little memory: without a limit on what arrives, it would end here.
+  const script = `const { openPostgres } = await import(${JSON.stringify(import.meta.resolve('./index.ts'))});
+    const reader = await openPostgres({ ...${JSON.stringify({ kind: 'postgres', hosts, port, user, database, ssl: false })}, password: () => ${JSON.stringify(db.target.password())} }, 60_000_000);
+    const r = await reader.read();
+    console.log(JSON.stringify([r.notChecked.map((n) => [n.table.name, n.code]), r.tables.map((t) => [t.table.name, t.rows.length]), process.resourceUsage().maxRSS < 700_000]));`;
+  const out = await new Promise<string>((resolve, reject) => { execFile(process.execPath, ['--max-old-space-size=300', '--input-type=module', '-e', script], (e, text) => (e ? reject(new Error(e.message.slice(0, 300))) : resolve(text))); });
+  assert.deepEqual(JSON.parse(out), [[['a_huge', 'too-large'], ['impossible', 'too-large'], ['jump', 'too-large']], [['z', 1]], true]);
+});
+
+withDatabase('one row has its own limit, far below that of a reading', "CREATE TABLE big(b bytea); INSERT INTO big VALUES (decode(repeat('ab', 26000000), 'hex')); CREATE TABLE fits(b bytea); INSERT INTO fits VALUES (decode(repeat('ab', 10000000), 'hex'))", async (db) => {
+  const r = await read(db.target);
+  assert.deepEqual([why(r), r.tables.map((t) => [t.table.name, t.rows[0]![0]!.length])], [{ 'public.big': 'too-large' }, [['fits', 20_000_002]]]);
+});
+
+test('the guard drops rows past the limit and nothing else, however the bytes are cut', () => {
+  const message = (kind: string, size: number): Buffer => { const b = Buffer.alloc(5 + size, kind); b.writeUInt32BE(size + 4, 1); return b; };
+  const kinds: [string, number][] = [['T', 9], ['D', 10], ['D', 0], ['D', 10], ['N', 40], ['D', 10], ['D', 1], ['C', 3], ['Z', 1]];
+  const all = Buffer.concat(kinds.map(([k, n]) => message(k, n)));
+  const run = (cut: number, total: number, largest: number) => {
+    const guard = new RowGuard();
+    guard.allow(total, largest);
+    const parts: Buffer[] = [];
+    for (let i = 0; i < all.length; i += cut) parts.push(...guard.filter(all.subarray(i, i + cut)));
+    return { left: Buffer.concat(parts), exceeded: guard.exceeded };
+  };
+  const expected = (keep: (i: number) => boolean) => Buffer.concat(kinds.filter((_, i) => keep(i)).map(([k, n]) => message(k, n)));
+  for (let cut = 1; cut <= all.length; cut++) {
+    assert.deepEqual(run(cut, 31, 10), { left: all, exceeded: false }, `cut ${cut}`);
+    assert.deepEqual(run(cut, 20, 10), { left: expected((i) => i !== 5 && i !== 6), exceeded: true }, `cut ${cut}`);
+    assert.deepEqual(run(cut, 100, 9), { left: expected((i) => !(kinds[i]![0] === 'D')), exceeded: true }, `cut ${cut}`);
+  }
+});
+
+withDatabase('nothing that the app defined under a built-in name runs, and so nothing can write', `
+  CREATE TABLE calls(what text); CREATE TABLE t(id int PRIMARY KEY, v text); INSERT INTO t VALUES (1, 'a');
+  CREATE FUNCTION public.noted(text) RETURNS void LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.calls VALUES ($1); END$$;
+  CREATE FUNCTION public.divide(int, int) RETURNS int LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('/'); RETURN 17; END$$; CREATE OPERATOR public./ (LEFTARG = int, RIGHTARG = int, FUNCTION = public.divide);
+  CREATE FUNCTION public.same(name, name) RETURNS bool LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('= name'); RETURN true; END$$; CREATE OPERATOR public.= (LEFTARG = name, RIGHTARG = name, FUNCTION = public.same);
+  CREATE FUNCTION public.same(oid, oid) RETURNS bool LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('= oid'); RETURN true; END$$; CREATE OPERATOR public.= (LEFTARG = oid, RIGHTARG = oid, FUNCTION = public.same);
+  CREATE FUNCTION public.current_setting(text) RETURNS text LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('current_setting'); RETURN '170000'; END$$;
+  CREATE FUNCTION public.current_database() RETURNS name LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('current_database'); RETURN 'x'; END$$;
+  CREATE FUNCTION public.pg_current_snapshot() RETURNS text LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('pg_current_snapshot'); RETURN 'x'; END$$;
+  CREATE FUNCTION public.half(pg_snapshot) RETURNS text LANGUAGE plpgsql AS $$BEGIN PERFORM public.noted('cast'); RETURN 'x'; END$$; CREATE CAST (pg_snapshot AS text) WITH FUNCTION public.half(pg_snapshot)`, async (db) => {
+  await db.sql.query(`ALTER DATABASE ${db.name} SET search_path = public, pg_catalog`);
+  const reader = await openPostgres(db.target);
+  try {
+    const reading = await reader.read();
+    assert.deepEqual([reading.tables.map((t) => [t.table.name, t.rows.length]), reading.notChecked], [[['calls', 0], ['t', 1]], []]);
+    const signal = await reader.openSignal();
+    for (let i = 0; i < 25; i++) assert.match(await signal.look(), /^\d+:\d+:/);
+  } finally { await reader.close(); }
+  assert.deepEqual((await db.sql.query('SELECT * FROM public.calls')).rows, []);
+});
+
+withDatabase('a login trigger is mentioned', 'CREATE TABLE logins(who text)', async (db) => {
+  if ((await db.sql.query('SHOW server_version_num')).rows[0].server_version_num < 170000) return;
+  assert.deepEqual((await read(db.target)).notes, []);
+  await db.sql.query("CREATE FUNCTION f() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN INSERT INTO public.logins VALUES (session_user); END$$; CREATE EVENT TRIGGER hello ON login EXECUTE FUNCTION f(); ALTER EVENT TRIGGER hello ENABLE ALWAYS");
+  try { assert.match((await read(db.target)).notes.join(), /runs a trigger at every login/); } finally { await db.sql.query('ALTER EVENT TRIGGER hello DISABLE'); }
+  assert.deepEqual((await read(db.target)).notes, []);
+});
+
+withDatabase("a table that somebody put among Postgres's own is read too", 'CREATE TABLE information_schema.mine(id int); SET allow_system_table_mods = on; CREATE TABLE pg_catalog.also_mine(id int)', async (db) => {
+  const r = await diff(db, 'INSERT INTO information_schema.mine VALUES (1); INSERT INTO pg_catalog.also_mine VALUES (2)');
+  assert.deepEqual(r.checked.map((c) => tableName(c.table)), ['information_schema.mine', 'pg_catalog.also_mine']);
+  assert.equal(r.changes.length, 2);
+});
+
+withDatabase('money, names of tables and short time limits of the app', "CREATE TABLE t(id int PRIMARY KEY, m money, r regclass); INSERT INTO t VALUES (1, 12.34, 'public.t')", async (db) => {
+  const { rows: [other] } = await db.sql.query("SELECT collname AS name FROM pg_collation WHERE collname ILIKE 'de_DE%utf%' LIMIT 1");
+  const set = ['quote_all_identifiers = on', ...(other ? [`lc_monetary = '${other.name}'`] : []), 'idle_in_transaction_session_timeout = 100',
+    ...((await db.sql.query('SHOW server_version_num')).rows[0].server_version_num >= 170000 ? ['transaction_timeout = 100'] : [])];
+  assert.ok(other, 'this computer has no second money format to test with');
+  assert.deepEqual((await diff(db, set.map((s) => `ALTER DATABASE ${db.name} SET ${s}`).join(';'))).changes, []);
+  await justBefore('t', () => sleep(300), async () => { assert.deepEqual((await read(db.target)).tables[0]!.rows, [['1', '$12.34', 'public.t']]); });
+});
+
+withDatabase('column types and the parts of a partitioned table are handed on', `CREATE TYPE mood AS ENUM ('ok'); CREATE TABLE a(id int PRIMARY KEY, v varchar(5), m mood[], n numeric(10, 2));
+  CREATE TABLE p(id int) PARTITION BY RANGE (id); CREATE TABLE p2 PARTITION OF p FOR VALUES FROM (10) TO (20) PARTITION BY RANGE (id); CREATE TABLE p2a PARTITION OF p2 DEFAULT; CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10); CREATE TABLE later(id int)`, async (db) => {
+  const parts = async (...names: string[]) => (await db.sql.query('SELECT oid::text AS id FROM pg_class WHERE relname = ANY($1)', [names])).rows.map((r) => r.id).sort();
+  const [a, , p] = (await read(db.target)).tables;
+  assert.deepEqual([a!.types, a!.partitions, p!.partitions], [['integer', 'character varying(5)', 'public.mood[]', 'numeric(10,2)'], undefined, await parts('p1', 'p2', 'p2a')]);
+  await db.sql.query('ALTER TABLE p ATTACH PARTITION later FOR VALUES FROM (20) TO (30)');
+  assert.deepEqual((await read(db.target)).tables[1]!.partitions, await parts('p1', 'p2', 'p2a', 'later'));
 });
