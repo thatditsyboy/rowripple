@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import type { Database } from '../../core/result.ts';
+import { chooseDatabase, decide, type Options } from './index.ts';
+import { search } from './search.ts';
+
+const SECRET = 'hunter2';
+const url = (name: string, host = 'localhost:5433'): string => `postgres://dev:${SECRET}@${host}/${name}`;
+
+function folderWith(t: TestContext, files: Record<string, string>): string {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'find-db-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+    writeFileSync(path.join(folder, name), text);
+  }
+  return folder;
+}
+
+/** `answers` null means that there is no terminal. */
+async function run(folder: string, answers: (string | null)[] | null, options: Options = {}): Promise<{ database: Database | null; screen: string; asked: boolean[] }> {
+  let screen = '';
+  const asked: boolean[] = [];
+  const database = await chooseDatabase({
+    folder, env: {}, localhost: async () => ['127.0.0.1'], ...options,
+    terminal: {
+      interactive: answers !== null, write: (text) => { screen += text; },
+      ask: async (question, hidden) => { screen += question; asked.push(hidden); return answers!.shift() ?? null; },
+    },
+  });
+  assert.ok(!screen.includes(SECRET), screen);
+  assert.ok(asked.length <= 1, 'asked more than once');
+  return { database, screen, asked };
+}
+const nameOf = (d: Database | null): string | undefined => (d?.kind === 'postgres' ? d.database : d?.file);
+
+test('one address: shown as specified, asked once, Enter means yes', async (t) => {
+  const folder = folderWith(t, { '.env': `DATABASE_URL="${url('shop')}"\n` });
+  for (const yes of ['', 'y', 'YES']) {
+    const { database, screen } = await run(folder, [yes]);
+    assert.equal(screen, 'Found in .env: shop on localhost:5433, user dev. Read it? [Y/n] ');
+    assert.equal(nameOf(database), 'shop');
+  }
+  for (const no of ['n', 'what', null]) {
+    const { database, screen } = await run(folder, [no]);
+    assert.equal(database, null);
+    assert.match(screen, /Nothing was read/);
+  }
+});
+
+test('several addresses: a list in the order the app uses them', async (t) => {
+  const folder = folderWith(t, { '.env': `DATABASE_URL=${url('d')}`, '.env.development': `DATABASE_URL=${url('c')}`, '.env.local': `DATABASE_URL=${url('b')}`, '.env.test': `DATABASE_URL=${url('x')}` });
+  const { database, screen } = await run(folder, ['3'], { env: { DATABASE_URL: url('a') } });
+  assert.equal(nameOf(database), 'c');
+  assert.match(screen, /Found 4 databases:\n {2}1\. a on .*\(DATABASE_URL\)\n {2}2\. b on .*\(\.env\.local\)\n {2}3\. c on .*\(\.env\.development\)\n {2}4\. d on .*\(\.env\)\n/);
+  for (const wrong of ['', '0', '5', '1x', null]) assert.equal((await run(folder, [wrong])).database, null, String(wrong));
+});
+
+test('the same database in two places is listed once', (t) => {
+  const folder = folderWith(t, { '.env.local': `DATABASE_URL=${url('shop')}`, '.env': `DATABASE_URL=${url('shop')}` });
+  assert.deepEqual(search(folder, {}).candidates.map((c) => c.source), ['.env.local']);
+});
+
+test('nothing found: the demo is mentioned and the typed address stays hidden', async (t) => {
+  const folder = folderWith(t, { '.env': 'DATABASE_URL=\nOTHER=1' });
+  const { database, screen, asked } = await run(folder, [` ${url('typed')} `]);
+  assert.equal(nameOf(database), 'typed');
+  assert.deepEqual(asked, [true]);
+  assert.match(screen, /npx rowripple demo[^]*Using typed on localhost:5433, user dev\.\n$/);
+  assert.equal((await run(folder, [''])).database, null);
+  assert.equal((await run(folder, [url('typed', 'db.example.com')])).database, null);
+});
+
+test('--db skips the search and the question', async (t) => {
+  const folder = folderWith(t, { '.env': `DATABASE_URL=${url('shop')}` });
+  assert.equal(nameOf((await run(folder, null, { db: url('other') })).database), 'other');
+  assert.equal((await run(folder, null, { db: '' })).database, null);
+  const remote = await run(folder, null, { db: url('other', 'db.example.com') });
+  assert.equal(remote.database, null);
+  assert.match(remote.screen, /The address after --db leads to db\.example\.com, which is not this computer/);
+});
+
+test('without a terminal nothing is guessed', async (t) => {
+  for (const files of [{}, { '.env': `DATABASE_URL=${url('shop')}` }] as Record<string, string>[]) {
+    const { database, screen } = await run(folderWith(t, files), null);
+    assert.equal(database, null);
+    assert.match(screen, /--db postgres:\/\/USER/);
+  }
+});
+
+test('a refused address is mentioned next to a usable one, and alone it stops', async (t) => {
+  const both = await run(folderWith(t, { '.env.local': `DATABASE_URL=${url('live', 'db.example.com')}`, '.env': `DATABASE_URL=${url('shop')}` }), ['']);
+  assert.match(both.screen, /^The address in \.env\.local leads to db\.example\.com[^]*Found in \.env: shop/);
+  assert.equal(nameOf(both.database), 'shop');
+  const alone = await run(folderWith(t, { '.env': `DATABASE_URL=${url('shop', 'db:5432')}` }), ['']);
+  assert.deepEqual([alone.database, alone.asked], [null, []]);
+  assert.match(alone.screen, /only inside Docker/);
+});
+
+test('PGHOST in the same file is checked too', (t) => {
+  const found = search(folderWith(t, { '.env': 'PGHOST=db.example.com\nDATABASE_URL=postgres:///shop' }), {});
+  assert.equal(found.candidates.length, 0);
+  assert.match(found.refused[0]!, /db\.example\.com/);
+});
+
+test('commands in a file are not run', (t) => {
+  const folder = folderWith(t, {});
+  const trap = path.join(folder, 'trap');
+  writeFileSync(path.join(folder, '.env'), `X=$(touch ${trap})\nDATABASE_URL="postgres://$(touch ${trap})@localhost/shop"`);
+  assert.match(search(folder, {}).refused[0]!, /never runs commands/);
+  assert.throws(() => execFileSync('cat', [trap], { stdio: 'ignore' }));
+});
+
+test('files that cannot be read are named and do not block', { skip: process.platform === 'win32' ? 'Windows has no pipes among files' : false, timeout: 5000 }, (t) => {
+  const folder = folderWith(t, { '.env.development': 'x'.repeat(1_000_001) });
+  mkdirSync(path.join(folder, '.env.local'));
+  execFileSync('mkfifo', [path.join(folder, '.env')]);
+  assert.deepEqual(search(folder, {}).unclear.map((s) => s.split(' ')[0]), ['.env.local', '.env.development', '.env']);
+});
+
+test('nothing from a file can steer the terminal', (t) => {
+  const file = `DATABASE_URL=postgres://dev\u202E@localhost/shop\u200B\n`;
+  const next = decide(search(folderWith(t, { '.env': file, '.env.local': 'DATABASE_URL=postgres://\u001b[2J@evil\u001b]0;x\u0007/shop' }), {}), true);
+  assert.ok(next.kind === 'confirm');
+  assert.match(next.question, /shop\? on localhost:5432, user dev\?/);
+  assert.doesNotMatch(next.question.replaceAll('\n', ''), /[\p{Cc}\p{Cf}]/u);
+});
+
+const sources = (folder: string): string[] => search(folder, {}).candidates.map((c) => c.source);
+
+test('apps and packages are searched, and links out of the folder are not followed', (t) => {
+  const outside = folderWith(t, { '.env': `DATABASE_URL=${url('outside')}`, 'app/.env': `DATABASE_URL=${url('outside')}` });
+  const folder = folderWith(t, {
+    'apps/api/.env': `DATABASE_URL=${url('api')}`, 'packages/server/.env.local': `PG_DATABASE_URL=${url('server')}`,
+    'apps/node_modules/.env': `DATABASE_URL=${url('wrong')}`, 'apps/api/deep/.env': `DATABASE_URL=${url('wrong')}`, 'other/api/.env': `DATABASE_URL=${url('wrong')}`,
+  });
+  symlinkSync(path.join(outside, 'app'), path.join(folder, 'apps/linked'));
+  symlinkSync(path.join(outside, '.env'), path.join(folder, '.env'));
+  symlinkSync('../../packages/server/.env.local', path.join(folder, 'apps/api/.env.local'));
+  assert.deepEqual(sources(folder), ['apps/api/.env', 'apps/api/.env.local, PG_DATABASE_URL']);
+  assert.deepEqual(search(folder, {}).unclear, ['.env is a link to a place outside this folder, so it was not read.']);
+});
+
+test('only so many folders are searched, and that is said', (t) => {
+  const folder = folderWith(t, { 'apps/z/.env': `DATABASE_URL=${url('z')}` });
+  for (let i = 0; i < 200; i++) mkdirSync(path.join(folder, `apps/a${i}`));
+  assert.match(search(folder, {}).unclear.join(), /only the first 200/);
+});
+
+test('any variable with a Postgres address counts, DATABASE_URL and the main folder first', (t) => {
+  const folder = folderWith(t, {
+    '.env': `HUB_URL=${url('hub')}\nREDIS_URL=redis://localhost\nSITE=http://localhost/shop\nNOTE="see ${url('note')}"\nDATABASE_URL=${url('main')}`,
+    'apps/a/.env': `OTHER=${url('other')}\nDATABASE_URL=${url('a')}`,
+  });
+  assert.deepEqual(sources(folder), ['.env', 'apps/a/.env', '.env, HUB_URL', 'apps/a/.env, OTHER']);
+});
+
+test('copies are offered only when there is nothing else', async (t) => {
+  const copies = `SHADOW_DATABASE_URL=${url('shadow')}\nDATABASE_REPLICA_URL=${url('replica')}\nTEST_DB_HOST=localhost\nTEST_DB_USER=dev\nTEST_DB_NAME=t\nTEST_DB_PORT=5432\n`;
+  const both = await run(folderWith(t, { '.env': `${copies}THREAD_URL=${url('main')}`, 'packages/e2e-tests/.env': `DATABASE_URL=${url('e2e')}` }), ['']);
+  assert.equal(nameOf(both.database), 'main');
+  assert.match(both.screen, /^Not offered: 4 test, shadow or replica databases\./);
+  assert.equal(search(folderWith(t, { '.env': copies }), {}).candidates.length, 3);
+});
+
+test('a refusal is shown only if it comes before the best candidate', async (t) => {
+  const { screen } = await run(folderWith(t, { '.env': `DATABASE_URL=${url('main')}\nHUB_URL=${url('hub', 'db')}` }), ['']);
+  assert.match(screen, /^Found in \.env: main/);
+});
+
+test('one refused address is mentioned once, however often the project repeats it', (t) => {
+  const folder = folderWith(t, { '.env': `POSTGRES_HOST=db\nPOSTGRES_USER=dev\nPOSTGRES_DB=shop\nDATABASE_URL=${url('shop', 'db')}` });
+  mkdirSync(path.join(folder, 'packages/prisma'), { recursive: true });
+  symlinkSync('../../.env', path.join(folder, 'packages/prisma/.env'));
+  assert.equal(search(folder, {}).refused.length, 1);
+});
+
+test('at most nine choices', async (t) => {
+  const folder = folderWith(t, { '.env': Array.from({ length: 12 }, (_, i) => `U${i}=${url(`n${i}`)}`).join('\n') });
+  const { screen, database } = await run(folder, ['9']);
+  assert.match(screen, /Found 12 databases:[^]* 9\. n8 [^]*3 more are not shown[^]*\[1-9,/);
+  assert.doesNotMatch(screen, /10\./);
+  assert.equal(nameOf(database), 'n8');
+  assert.equal((await run(folder, ['10'])).database, null);
+});
+
+test('separate parts are put together', async (t) => {
+  const files = [
+    'DB_CONNECTION=pgsql\nDB_HOST=127.0.0.1\nDB_PORT=5433\nDB_DATABASE=shop\nDB_USERNAME=dev\nDB_PASSWORD=hunter2',
+    'POSTGRES_HOST=127.0.0.1\nPOSTGRES_PORT=5433\nPOSTGRES_DB=shop\nPOSTGRES_USER=dev\nPOSTGRES_PASSWORD=hunter2',
+    'PGHOST=127.0.0.1\nPGPORT=5433\nPGDATABASE=shop\nPGUSER=dev\nPGPASSWORD=hunter2',
+    'DATABASE_CLIENT=postgres\nDATABASE_HOST=127.0.0.1\nDATABASE_PORT=5433\nDATABASE_NAME=shop\nDATABASE_USERNAME=dev\nDATABASE_PASSWORD=hunter2',
+    'DB_HOSTNAME=127.0.0.1\nDB_PORT=5433\nDB_DATABASE_NAME=shop\nDB_USERNAME=dev\nDB_PASSWORD=hunter2',
+    'POSTGRES_DB_HOST=127.0.0.1\nPOSTGRES_DB_PORT=5433\nPOSTGRES_DB_NAME=shop\nPOSTGRES_DB_USER=dev\nPOSTGRES_DB_PASS=hunter2',
+    'DB_TYPE=postgresdb\nDB_POSTGRESDB_HOST=127.0.0.1\nDB_POSTGRESDB_PORT=5433\nDB_POSTGRESDB_DATABASE=shop\nDB_POSTGRESDB_USER=dev\nDB_POSTGRESDB_PASSWORD=hunter2',
+  ];
+  for (const text of files) {
+    const { database, screen } = await run(folderWith(t, { '.env': text }), ['']);
+    assert.match(screen, /^Found in \.env, \w+\*: shop on 127\.0\.0\.1:5433, user dev\. Read it\?/, text);
+    assert.ok(database?.kind === 'postgres' && database.password() === SECRET, text);
+  }
+});
+
+test('separate parts of another database are not offered', (t) => {
+  const rest = '\nDB_HOST=localhost\nDB_DATABASE=shop\nDB_USERNAME=dev\nDB_POSTGRESDB_HOST=localhost\nDB_POSTGRESDB_USER=dev\nDB_POSTGRESDB_DATABASE=x';
+  for (const text of [`DB_CONNECTION=mysql${rest}`, `DATABASE_TYPE=mariadb${rest}`, 'DB_PORT=3306\nDB_HOST=localhost\nDB_NAME=shop\nDB_USER=dev']) {
+    const found = search(folderWith(t, { '.env': text }), {});
+    assert.deepEqual([found.candidates, found.unclear, found.refused], [[], [], []], text);
+  }
+});
+
+test('a missing part is named, not guessed', async (t) => {
+  const missing = (text: string): string => search(folderWith(t, { '.env': text }), {}).unclear.join();
+  assert.match(missing('POSTGRES_HOST=localhost\nPOSTGRES_USERNAME=dev'), /\.env, POSTGRES_\* are not complete\. Missing: database name\./);
+  assert.match(missing('POSTGRES_DB=shop\nPOSTGRES_USER=dev'), /Missing: host\./);
+  assert.match(missing('DB_HOST=localhost\nDB_NAME=shop'), /Missing: user, port\./);
+  assert.equal(missing('DB_HOST=localhost\nPOSTGRES_PASSWORD=hunter2'), '');
+  const { screen, asked } = await run(folderWith(t, { '.env': 'DB_HOST=localhost\nDB_NAME=shop' }), ['']);
+  assert.match(screen, /Missing: user, port/);
+  assert.equal(asked.length, 1);
+});
+
+test('separate parts obey the same rules as an address', async (t) => {
+  const { database, screen } = await run(folderWith(t, { '.env': 'POSTGRES_HOST=db.example.com\nPOSTGRES_USER=dev\nPOSTGRES_DB=shop\nPOSTGRES_PASSWORD=hunter2' }), ['']);
+  assert.equal(database, null);
+  assert.match(screen, /built from \.env, POSTGRES_\* leads to db\.example\.com/);
+});
