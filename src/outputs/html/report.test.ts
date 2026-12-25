@@ -89,6 +89,7 @@ test('many rows stay readable, and rows left out are counted', () => {
   const hidden = file(only(changes));
   assert.match(plain(hidden), /5,000 rows with the same pattern Hidden: id , x/);
   assert.ok(hidden.length < 12_000);
+  assert.equal(file(only(changes), 'a.x').match(/<bdi>v<\/bdi>/g)!.length, 200);
   assert.match(plain(file(only(changes), 'a.x')), /4,800 more rows changed in this table\. They are not in this file\./);
   assert.match(plain(file(only([added('a', { id: '1', x: 'y'.repeat(9000) })]), 'a.x')), /all 9,000 characters.*7,000 more characters, not in this file/);
 });

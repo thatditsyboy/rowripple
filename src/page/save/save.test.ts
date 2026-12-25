@@ -41,17 +41,17 @@ test('nothing is saved if the ticks are not those of the preview', () => {
   const screens = saveScreens();
   const first = screens.open(prepareSave(shopResult), null);
   const template = box(first.body, 'emails', 'template');
-  const second = screens.update(form(first, template));
-  const wrong = [
-    () => form(second), // unticked in a hurry: the preview still shows the values
-    () => form(second, template, box(first.body, 'orders', 'total')),
-    () => { const old = form(second, template); old.set('preview', field(first.body, 'preview')); return old; },
+  const total = box(first.body, 'orders', 'total');
+  const wrong: ((now: Answer) => URLSearchParams)[] = [
+    (now) => form(now), // unticked in a hurry: the preview still shows the values
+    (now) => form(now, template, total),
+    (now) => form(now, total),
+    (now) => { const old = form(now, template); old.set('preview', field(first.body, 'preview')); return old; },
   ];
   for (const make of wrong) {
-    const answer = screens.file(make());
+    const answer = screens.file(make(screens.update(form(first, template))));
     assert.equal(answer.headers['content-disposition'], undefined);
     assert.match(answer.body, /Nothing was saved yet/);
-    screens.update(form(answer, template));
   }
   assert.equal(screens.preview(field(first.body, 'preview')).status, 404, 'an old preview can no longer be read');
   for (const answer of [screens.update(new URLSearchParams('screen=x')), screens.file(new URLSearchParams())]) assert.equal(answer.status, 404);

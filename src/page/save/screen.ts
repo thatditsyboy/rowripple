@@ -66,7 +66,8 @@ form.addEventListener('change', async ({ target }) => {
       // The preview opens at the table whose column was ticked.
       const { place } = target.closest('details').dataset;
       const frame = next.querySelector('iframe');
-      if (place) frame.addEventListener('load', () => { frame.src += '#' + place; }, { once: true });
+      // Two frames later, when it has its final width. Before that, the place would be wrong.
+      if (place) frame.addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => { frame.src += '#' + place; })), { once: true });
       document.getElementById('result').replaceWith(next);
     }
     else save.textContent = 'This screen is closed. Open it again from the live page.';
