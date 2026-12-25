@@ -1,6 +1,6 @@
 import { tableId, tableName, type Change, type Link, type NotChecked, type Row, type TableRef } from '../core/result.ts';
 import type { Action, SessionState } from '../session/index.ts';
-import { placeTables, type Relation } from './order.ts';
+import { linksOut, placeTables, type LinkOut, type Relation } from './order.ts';
 
 /** Where the user can go back to click again. */
 export interface AppLink { readonly name: string; readonly address: string }
@@ -20,11 +20,13 @@ export interface PageData {
   readonly saidAt: string | null;
   /** What RowRipple is doing, and when it last looked. Changes often. */
   readonly activity: string;
-  /** What to expect while there is no answer yet. */
+  /** What to do or expect next. */
   readonly next: string | null;
   readonly trouble: string | null;
   /** The limits of the answer, always next to it. */
   readonly notChecked: string | null;
+  /** A hint that two clicks may have been counted together. */
+  readonly secondClick: string | null;
   readonly action: ActionData | null;
   readonly previous: ActionData | null;
   /** Why there is no result of the action before. */
@@ -33,6 +35,8 @@ export interface PageData {
 export interface ActionData {
   readonly headline: string;
   readonly times: string;
+  /** Some row holds a time of its own, which may be in another time zone than ours. */
+  readonly hasRowTimes: boolean;
   /** Things worth a look, each with its evidence in the changes below. */
   readonly findings: readonly FindingData[];
   readonly tables: readonly TableData[];
@@ -56,11 +60,19 @@ export interface FindingData { readonly message: string; readonly table: TableNa
 export interface TableData {
   readonly table: TableName;
   readonly counts: Readonly<Record<Change['kind'], number>>;
-  /** How it is linked to the tables above it. */
-  readonly relation: { readonly before: string; readonly tables: readonly TableName[]; readonly after: string } | null;
+  /** Whether a declared link joins its rows to those of another table in its group. */
+  readonly isLinked: boolean;
+  /** Every declared link to another changed table, and how the table hangs together with those above it. */
+  readonly relations: readonly RelationData[];
   readonly hasFinding: boolean;
   /** Fewer than were counted if the table has very many. */
   readonly rows: readonly RowData[];
+}
+/** `tables` stand between `before` and `after`, each with its own remark. */
+export interface RelationData {
+  readonly before: string;
+  readonly tables: readonly { readonly table: TableName; readonly remark: string; readonly inBackground: boolean }[];
+  readonly after: string;
 }
 export interface RowData {
   readonly change: Change;
@@ -68,6 +80,8 @@ export interface RowData {
   readonly inFinding: boolean;
   /** The columns to show while the row is folded. */
   readonly columns: readonly string[];
+  /** How many others there are, the key not counted. */
+  readonly moreColumns: number;
 }
 
 const MOST_ROWS = 1000;
@@ -96,23 +110,41 @@ export function pageData(state: SessionState, app: AppLink | null = null): PageD
     canStartNext: isReady && (action !== null || noResult),
     said: !isReady ? "Getting ready. Don't click in your app yet." : noResult ? 'There is no result to show.'
       : isBlind ? 'Nothing could be checked.' : action !== null && newsAt !== null ? headline(action) : 'Ready. Click something in your app.',
-    saidAt: newsAt === null ? null : `Read at ${clock(newsAt)}.`,
+    saidAt: newsAt === null ? null : `Checked at ${clock(newsAt)}.`,
     activity: !isReady ? 'Reading the database, then watching it for a moment.' : [
-      state.reading ? 'Reading now.' : action !== null ? `Last reading at ${clock(action.result.to)}.` : noResult ? '' : 'No activity noticed yet.',
+      state.reading ? 'Checking now.' : action !== null ? `Last checked at ${clock(action.result.to)}.` : noResult ? '' : 'No activity noticed yet.',
       action === null ? `Watching ${count(start!.tables, 'table')}.` : '',
     ].filter(Boolean).join(' '),
     next: !isReady ? 'This takes a few seconds. What you click now will not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
-      : isBlind || newsAt !== null || state.watching === 'lost' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
+      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : state.watching === 'lost' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [
       state.watching === 'lost' ? 'RowRipple lost its connection to the database and keeps trying to get it back. Until then, new changes don\'t appear by themselves; "Check now" works as soon as the database does.' : '',
       error ?? '',
     ].filter(Boolean).join(' ') || null,
     notChecked: !isReady || noResult ? null : isBlind ? whyBlind(action?.result.notChecked ?? start!.notChecked) : action ? notCheckedLine(action.result.notChecked, 'Every table was checked.', 'not checked') : notCheckedLine(start!.notChecked, 'Every table can be checked.', 'can\'t be checked'),
+    secondClick: action && secondClick(action),
     action: action && actionData(action, state.muted),
-    previous: previous && actionData(previous, []),
+    previous: previous && hasSomething(previous) ? actionData(previous, []) : null,
     previousError: state.previousError ?? null,
   };
 }
+
+const BEFORE_NEXT = 'Before each new click, press "Start next action". Otherwise the clicks are counted together.';
+
+/** An app usually saves everything within a few seconds. After a longer pause, people have often clicked again. */
+const LONG_PAUSE = 10_000;
+
+/** Said at the moment when somebody probably forgot to start a new action. */
+function secondClick({ result, later, background }: Action): string | null {
+  const late = result.changes.flatMap((_, i) => (background[i] ? [] : later[i] ?? [])).filter((ms) => ms >= LONG_PAUSE);
+  if (late.length === 0) return null;
+  const seconds = Math.round(late.reduce((a, b) => Math.min(a, b)) / 1000);
+  return `${count(late.length, 'row')} arrived ${seconds} s or more after the first. Was that a second click? Then both are counted together here. Press "Start next action" before each click to keep them apart.`;
+}
+
+/** Somebody who starts an action before doing anything has finished none. */
+const hasSomething = ({ result }: Action): boolean =>
+  result.changes.length > 0 || result.checked.length === 0 || result.notes.some((n) => LIMITS_THE_ANSWER.test(n));
 
 /** The reason, if it is the same for every table. */
 function whyBlind(all: readonly NotChecked[]): string {
@@ -149,8 +181,10 @@ function actionData(action: Action, muted: readonly TableRef[]): ActionData {
   const { result, background } = action;
   const inFinding = new Set(result.findings.flatMap((f) => f.changes));
   const all = result.changes.map((change, i): Listed => ({ change, later: arrival(action.later[i]!), inFinding: inFinding.has(i) }));
-  const own = tablesOf(all.filter((_, i) => !background[i]), result.links);
-  const other = tablesOf(all.filter((_, i) => background[i]), result.links);
+  const noisy = new Set(result.changes.flatMap((c, i) => (background[i] ? [tableId(c.table)] : [])));
+  const out = linksOut(result.changes, result.links);
+  const own = tablesOf(all.filter((_, i) => !background[i]), result.links, out, noisy);
+  const other = tablesOf(all.filter((_, i) => background[i]), result.links, out, noisy);
   // The user's own changes get their room first, so that a noisy table can't push them out.
   const left = shorten(own, MOST_ROWS);
   shorten(other, left);
@@ -160,15 +194,16 @@ function actionData(action: Action, muted: readonly TableRef[]): ActionData {
   const shown = [...own, ...other].reduce((n, t) => n + t.rows.length, 0);
   return {
     headline: headline(action),
-    times: `Compared ${clock(result.from)} with ${clock(result.to)}.`,
+    times: `Compared two readings of the database, taken at ${clock(result.from)} and ${clock(result.to)}.`,
+    hasRowTimes: result.changes.some((c) => Object.values(c.after ?? c.before).some((v) => v !== null && ROW_TIME.test(v))),
     findings: findings(false),
     tables: own,
-    linked: own.filter((t) => t.relation !== null).length,
+    linked: own.filter((t) => t.isLinked).length,
     background: noise.length === 0 ? null : {
       headline: `Already changing before your click: ${count(noise.length, 'row')} in ${count(tablesIn(noise), 'table')}.`, findings: findings(true), tables: other,
     },
     cut: shown === all.length ? null : `This page lists ${shown.toLocaleString('en')} of the ${count(all.length, 'changed row')}, some from every table.`,
-    notChecked: result.notChecked.map((n) => ({ table: named(n.table), reason: reason(n), muted: canResume.has(tableId(n.table)) })),
+    notChecked: result.notChecked.map((n) => ({ table: named(n.table), reason: n.reason, muted: canResume.has(tableId(n.table)) })),
     checked: result.checked.map((c) => named(c.table)),
     views: result.views.map(named),
     limits: result.notes.filter((n) => LIMITS_THE_ANSWER.test(n)),
@@ -176,16 +211,24 @@ function actionData(action: Action, muted: readonly TableRef[]): ActionData {
   };
 }
 
+/** A date with a time of day, as Postgres and most apps write it. */
+const ROW_TIME = /^\d{4}-\d\d-\d\d[ T]\d\d:\d\d/;
+
 /** Notes of the comparer about columns that were not compared, or tables that came or went. */
 const LIMITS_THE_ANSWER = /^The (?:columns|type|primary key) of |replaced| listed under this name | has no column in common with /;
 
-const reason = (n: NotChecked): string => `${n.reason}${n.roughRows === undefined ? '' : ` (about ${count(n.roughRows, 'row')})`}`;
 const arrival = (ms: number | null): string | null => (ms === null ? null : `arrived ${Math.max(1, Math.round(ms / 1000))} s later`);
 
 interface Listed { readonly change: Change; readonly later: string | null; readonly inFinding: boolean }
+/** Of every column that the row has or had. */
+function moreThan(shown: readonly string[], { before, after, key }: Change): number {
+  const all = new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})]);
+  return [...all].filter((c) => !shown.includes(c) && !Object.hasOwn(key ?? {}, c)).length;
+}
+
 interface Table extends Omit<TableData, 'rows'> { rows: readonly RowData[] }
 
-function tablesOf(listed: readonly Listed[], links: readonly Link[]): Table[] {
+function tablesOf(listed: readonly Listed[], links: readonly Link[], out: ReadonlyMap<string, readonly LinkOut[]>, noisy: ReadonlySet<string>): Table[] {
   const groups = Map.groupBy(listed, ({ change }) => tableId(change.table));
   return placeTables(listed.map((l) => l.change), links).map(({ table, relation }) => {
     // Rows that a finding is about must not end up folded away.
@@ -194,8 +237,11 @@ function tablesOf(listed: readonly Listed[], links: readonly Link[]): Table[] {
     for (const { change } of rows) counts[change.kind]++;
     const columns = telling(rows.flatMap(({ change }) => (change.kind === 'changed' ? [] : [change])));
     return {
-      table: named(table), counts, relation: relation && inWords(relation), hasFinding: rows[0]!.inFinding,
-      rows: rows.map((l) => ({ ...l, columns: l.change.kind === 'changed' ? l.change.changedColumns.slice(0, MOST_COLUMNS) : columns })),
+      table: named(table), counts, isLinked: relation !== null, relations: inWords(relation, out.get(tableId(table)) ?? [], noisy), hasFinding: rows[0]!.inFinding,
+      rows: rows.map((l) => {
+        const shown = l.change.kind === 'changed' ? l.change.changedColumns.slice(0, MOST_COLUMNS) : columns;
+        return { ...l, columns: shown, moreColumns: moreThan(shown, l.change) };
+      }),
     };
   });
 }
@@ -209,13 +255,20 @@ function shorten(tables: readonly Table[], room: number): number {
   return room;
 }
 
-function inWords(relation: Relation): NonNullable<TableData['relation']> {
-  switch (relation.kind) {
-    case 'first': return { before: relation.count === 0 ? 'linked to the tables below' : `${count(relation.count, 'table')} below ${relation.count === 1 ? 'points' : 'point'} to it`, tables: [], after: '' };
-    case 'points to': return { before: 'points to', tables: relation.tables.map(named), after: '' };
-    case 'pointed to by': return { before: '', tables: relation.tables.map(named), after: relation.tables.length === 1 ? 'points to it' : 'point to it' };
-    case 'same row': return { before: `points to the same ${named(relation.through).name} row as`, tables: relation.tables.slice(0, 1).map(named), after: '' };
-  }
+function inWords(relation: Relation | null, out: readonly LinkOut[], noisy: ReadonlySet<string>): RelationData[] {
+  const name = (table: TableRef, remark = ''): RelationData['tables'][number] => ({ table: named(table), remark, inBackground: noisy.has(tableId(table)) });
+  const links = (isUsed: boolean): RelationData['tables'] => out.filter((l) => l.isUsed === isUsed).map((l) => name(l.to, l.count === 1 ? '' : `(${l.count} links)`));
+  const [used, unused] = [links(true), links(false)];
+  const said: RelationData[] = [];
+  if (used.length > 0) said.push({ before: 'refers to', tables: used, after: '' });
+  // The other direction adds something only for a table that would otherwise say nothing.
+  if (relation?.kind === 'first' && relation.count > 0) said.push({ before: `${count(relation.count, 'table')} below ${relation.count === 1 ? 'refers' : 'refer'} to it`, tables: [], after: '' });
+  else if (relation?.kind === 'pointed to by' && used.length === 0) {
+    const more = relation.tables.length - 2;
+    said.push({ before: '', tables: relation.tables.slice(0, 2).map((t) => name(t)), after: `${more > 0 ? `and ${more} more ` : ''}${relation.tables.length === 1 ? 'refers' : 'refer'} to it` });
+  } else if (relation?.kind === 'same row') said.push({ before: `same row in ${named(relation.through).name} as`, tables: [name(relation.tables[0]!)], after: '' });
+  if (unused.length > 0) said.push({ before: 'has a declared link, not used by these rows, to', tables: unused, after: '' });
+  return said;
 }
 
 /**

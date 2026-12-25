@@ -7,7 +7,7 @@ import type { Result } from '../../core/result.ts';
  *   database    "postgres" or "sqlite"
  *   from, to    when the two readings were taken, in milliseconds since 1970
  *   checked     [{ table: { schema, name }, rowsBefore, rowsAfter }]
- *   notChecked  [{ table, code, reason, roughRows? }]. Nothing is known about changes in these tables.
+ *   notChecked  [{ table, code, reason }]. Nothing is known about changes in these tables.
  *   views       [{ schema, name }]
  *   changes     [{ table, kind: "added" | "removed" | "changed", key, before, after, changedColumns? }]
  *               key, before and after map column names to text, or to null for a missing value.
@@ -15,8 +15,8 @@ import type { Result } from '../../core/result.ts';
  *   links       [{ from, fromColumns, to, toColumns }], the foreign keys
  *   findings    [{ rule, table, changes, message }], where changes holds positions in the list above
  *   notes       sentences for a person
- *   run         { exitCode, settleSeconds, late }, where late holds the positions of the changes that
- *               were seen only after the wait of --settle
+ *   run         { exitCode, settleSeconds, late }, where late holds the positions of the rows that
+ *               were first seen after the wait of --settle. A row that only changed again is not among them
  */
 export interface RunResult extends Result {
   readonly run: { readonly exitCode: number; readonly settleSeconds: number; readonly late: readonly number[] };

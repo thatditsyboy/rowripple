@@ -15,7 +15,6 @@ export interface Source {
   readonly key: readonly string[];
   readonly partitioned: boolean;
   readonly members: readonly string[];
-  readonly roughRows: number | undefined;
   /** Rough size in bytes, only good for reading small tables first. */
   readonly roughSize: number;
 }
@@ -30,7 +29,7 @@ export interface Catalog {
 
 interface Relation {
   oid: string; schema: string; name: string; kind: 'r' | 'p' | 'f' | 'v' | 'm';
-  is_partition: boolean; is_temporary: boolean; is_filled: boolean; counted_rows: number; live_rows: number; pages: number; parent: string | null;
+  is_partition: boolean; is_temporary: boolean; is_filled: boolean; live_rows: number; pages: number; parent: string | null;
   columns: Column[]; key: string[];
 }
 
@@ -39,7 +38,7 @@ interface Relation {
 const RELATIONS = `
 SELECT c.oid::text AS oid, n.nspname AS schema, c.relname AS name, c.relkind AS kind,
   c.relispartition AS is_partition, c.relpersistence = 't' AS is_temporary, c.relispopulated AS is_filled,
-  c.reltuples::float8 AS counted_rows, pg_stat_get_live_tuples(c.oid)::float8 AS live_rows,
+  pg_stat_get_live_tuples(c.oid)::float8 AS live_rows,
   c.relpages + COALESCE((SELECT s.relpages FROM pg_catalog.pg_class s WHERE s.oid = c.reltoastrelid), 0) AS pages,
   (SELECT i.inhparent::text FROM pg_catalog.pg_inherits i WHERE i.inhrelid = c.oid AND c.relispartition LIMIT 1) AS parent,
   COALESCE((SELECT json_agg(json_build_object('name', a.attname, 'type', format_type(a.atttypid, a.atttypmod), 'number', a.attnum) ORDER BY a.attnum) FROM pg_catalog.pg_attribute a
@@ -90,7 +89,7 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
     if (r.kind === 'p') notes.push(`${r.schema}.${r.name} is split into partitions (${members.length - 1}). Their rows are listed under ${r.schema}.${r.name}.`);
     sources.push({
       table, oid: r.oid, columns: r.columns, key: r.key, partitioned: r.kind === 'p', members: members.map((m) => m.oid),
-      ...roughly(members),
+      roughSize: roughSize(members),
     });
   }
   if (has!.large_objects) notChecked.push({ table: { schema: 'pg_catalog', name: 'pg_largeobject' }, code: 'unsupported', reason: 'large objects are not compared' });
@@ -104,16 +103,10 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
 }
 
 /**
- * Taken from what Postgres last noted, because asking for the real size would wait for locks. A new table
- * may not have been counted yet; then the running count of its rows has to do.
+ * Taken from what Postgres last noted, because asking for the real size would wait for locks. The notes can be
+ * old, so this only decides which table is read first, and is never shown.
  */
-function roughly(members: readonly Relation[]): { roughRows: number | undefined; roughSize: number } {
-  const parts = members.filter((m) => m.kind !== 'p');
-  const rowsIn = (m: Relation): number => (m.counted_rows < 0 ? m.live_rows : m.counted_rows);
-  const rows = Math.round(parts.reduce((sum, m) => sum + rowsIn(m), 0));
-  const size = parts.reduce((sum, m) => sum + Math.max(m.pages * PAGE, m.live_rows * SMALL_ROW), 0);
-  return { roughRows: rows > 0 || parts.every((m) => m.counted_rows >= 0) ? rows : undefined, roughSize: size };
-}
+const roughSize = (members: readonly Relation[]): number => members.reduce((sum, m) => sum + Math.max(m.pages * PAGE, m.live_rows * SMALL_ROW), 0);
 
 function familyOf(relations: readonly Relation[]): (r: Relation) => Relation[] {
   const children = new Map<string, Relation[]>();

@@ -17,14 +17,14 @@ export class RowGuard {
   #header: Buffer = Buffer.alloc(0);
   #toCome = 0;
   #dropping = false;
-  /** True if a row was thrown away since the last call of `allow`. The answer is then incomplete. */
-  exceeded = false;
+  /** Which limit made it throw rows away since the last call of `allow`, if any. The answer is then incomplete. */
+  exceeded: 'row' | 'total' | null = null;
 
   /** Sets the limits for the next answer, in bytes. */
   allow(total: number, largestRow: number): void {
     this.#left = total;
     this.#largestRow = largestRow;
-    this.exceeded = false;
+    this.exceeded = null;
   }
 
   watch(stream: Source): Source {
@@ -63,7 +63,7 @@ export class RowGuard {
 
   #fits(size: number): boolean {
     this.#left -= size;
-    if (this.#left < 0 || size > this.#largestRow) this.exceeded = true;
-    return !this.exceeded;
+    this.exceeded ??= size > this.#largestRow ? 'row' : this.#left < 0 ? 'total' : null;
+    return this.exceeded === null;
   }
 }

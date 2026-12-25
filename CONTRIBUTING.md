@@ -17,10 +17,10 @@ There is no build step while you work: Node runs the TypeScript files directly. 
 
 ### Tests with Postgres
 
-Without a server, `npm test` skips the tests that need Postgres and says why. To run them, start a throwaway Postgres 17 that listens on 127.0.0.1 only. Use a superuser with a password, and make the server ask for it: with `trust` logins, two tests fail.
+Without a server, `npm test` skips the tests that need Postgres and says why. To run them, start a throwaway Postgres 17 that listens on 127.0.0.1 only. Use a superuser with a password, and make the server ask for it: with `trust` logins, two tests fail. The password must not be a common word, because one test searches for it in the saved files.
 
 ```sh
-ROWRIPPLE_TEST_PG=postgres://dev:dev@127.0.0.1:5499/postgres npm test
+ROWRIPPLE_TEST_PG=postgres://tester:Pw-4417@127.0.0.1:5499/postgres npm test
 ```
 
 **Never point this at a server you care about.** The tests create and drop databases and users.

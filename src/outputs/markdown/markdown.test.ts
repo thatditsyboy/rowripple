@@ -35,7 +35,7 @@ const planted: Result = {
     { table: t('people'), kind: 'changed', key: { id: '5' }, before: { id: '5', city: SECRETS.old, plan: 'free' }, after: { id: '5', city: 'Leeds on Sea', plan: 'gold' }, changedColumns: ['city', 'plan'] },
   ],
   checked: [{ table: t('people'), rowsBefore: 48_213, rowsAfter: 48_214 }, { table: t(`orders_${SECRETS.mail}`), rowsBefore: 1, rowsAfter: 1 }],
-  notChecked: [{ table: t(`jobs_${SECRETS.mail}`), code: 'failed', reason: SECRETS.note, roughRows: 91_357 }], notes: [SECRETS.note], findings: [], links: [],
+  notChecked: [{ table: t(`jobs_${SECRETS.mail}`), code: 'failed', reason: SECRETS.note }], notes: [SECRETS.note], findings: [], links: [],
 };
 /** Also in parts and in simple disguises. The text is searched as written and as read. */
 function traces(text: string, secret: string): string[] {

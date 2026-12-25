@@ -44,7 +44,7 @@ test('one address: shown as specified, asked once, Enter means yes', async (t) =
   const folder = folderWith(t, { '.env': `DATABASE_URL="${url('shop')}"\n` });
   for (const yes of ['', 'y', 'YES']) {
     const { database, screen } = await run(folder, [yes]);
-    assert.equal(screen, 'Found in .env: shop on localhost:5433, user dev. Read it? [Y/n] ');
+    assert.equal(screen, 'Found in .env: shop on localhost:5433, user dev. Read this database? [Y/n] ');
     assert.equal(nameOf(database), 'shop');
   }
   for (const no of ['n', 'what', null]) {
@@ -202,7 +202,7 @@ test('separate parts are put together', async (t) => {
   ];
   for (const text of files) {
     const { database, screen } = await run(folderWith(t, { '.env': text }), ['']);
-    assert.match(screen, /^Found in \.env, \w+\*: shop on 127\.0\.0\.1:5433, user dev\. Read it\?/, text);
+    assert.match(screen, /^Found in \.env, \w+\*: shop on 127\.0\.0\.1:5433, user dev\. Read this database\?/, text);
     assert.ok(database?.kind === 'postgres' && database.password() === SECRET, text);
   }
 });
@@ -244,7 +244,7 @@ test('Enter means no for a database the app probably does not use', async (t) =>
     const { database, screen } = await run(folder, ['']);
     assert.equal(database, null, screen);
     assert.match(screen, why);
-    assert.match(screen, /Read it anyway\? \[y\/N\] /);
+    assert.match(screen, /Read this database anyway\? \[y\/N\] /);
     assert.equal(nameOf((await run(folder, ['y'])).database), 'x');
   }
 });

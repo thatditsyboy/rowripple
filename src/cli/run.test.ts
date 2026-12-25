@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -130,6 +130,50 @@ test('our own failures end with 70, before the command where possible', unix, as
   assert.equal(late.code, 70);
   assert.match(late.err, /The database went away\. The command itself ended with exit code 5\./);
   assert.deepEqual(readdirSync(folder).sort(), ['db', 'db.fail2']);
+});
+
+test('no failure leaves an older result behind', unix, async (t) => {
+  const db = database(t);
+  const folder = path.dirname(db);
+  const json = path.join(folder, 'out.json');
+  await finish(t, db, ['--json', json, '--', 'true']);
+  const old = readFileSync(json, 'utf8');
+  const gone = async (code: number, args: string[], file = db): Promise<void> => {
+    writeFileSync(json, old);
+    assert.equal((await finish(t, file, ['--json', json, ...args])).code, code, args.join(' '));
+    assert.equal(existsSync(json), false, `${args.join(' ')} left the old result`);
+  };
+  await gone(127, ['--', 'no-such-command-here']);
+  await gone(126, ['--', folder]);
+  await gone(70, []);
+  await gone(70, ['--nope', '--', 'true']);
+  await gone(70, ['--db', 'postgres://db.example.com/shop', '--', 'true'], '');
+  writeFileSync(`${db}.fail2`, '');
+  await gone(70, ['--', 'true']);
+  rmSync(`${db}.fail2`);
+
+  writeFileSync(json, old);
+  writeFileSync(`${db}.hang1`, '');
+  const running = begin(t, db, ['--json', json, '--', 'true']);
+  await until(() => readdirSync(folder).some((name) => name.endsWith('.part')));
+  running.child.kill('SIGINT');
+  assert.equal((await running.ended).code, 130);
+  assert.equal(existsSync(json), false);
+});
+
+test('a file for --json that is not an older result is replaced only by a new one, and a link stays a link', unix, async (t) => {
+  const db = database(t);
+  const json = path.join(path.dirname(db), 'out.json');
+  const link = path.join(path.dirname(db), 'link.json');
+  writeFileSync(json, '{ "name": "mine" }');
+  symlinkSync(json, link);
+  await finish(t, db, ['--json', link, '--', 'no-such-command-here']);
+  assert.equal(readFileSync(json, 'utf8'), '{ "name": "mine" }');
+  for (const code of [3, 4]) {
+    assert.equal((await finish(t, db, ['--json', link, '--', 'sh', '-c', `exit ${code}`])).code, code);
+    assert.equal(JSON.parse(readFileSync(json, 'utf8')).run.exitCode, code);
+    assert.ok(lstatSync(link).isSymbolicLink());
+  }
 });
 
 test('without a terminal and --db it stops with the message of the search', unix, async (t) => {

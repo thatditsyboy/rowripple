@@ -17,7 +17,9 @@ export interface Placed {
 export type Relation =
   /** The first of a linked group: this many other tables point to its rows. */
   | { readonly kind: 'first'; readonly count: number }
-  | { readonly kind: 'points to' | 'pointed to by'; readonly tables: readonly TableRef[] }
+  /** Named by `linksOut`, which has every link and not only those to the tables before. */
+  | { readonly kind: 'points to' }
+  | { readonly kind: 'pointed to by'; readonly tables: readonly TableRef[] }
   /** Both point to one row of `through`, which itself did not change. */
   | { readonly kind: 'same row'; readonly through: TableRef; readonly tables: readonly TableRef[] };
 
@@ -67,13 +69,42 @@ function relationOf(node: Node, before: ReadonlySet<Node>): Relation {
     const wanted = new Set(some);
     return [...before].filter((n) => wanted.has(n)).map((n) => n.table);
   };
-  const to = known(node.to);
-  if (to.length > 0) return { kind: 'points to', tables: to };
+  if (known(node.to).length > 0) return { kind: 'points to' };
   const from = known(node.from);
   if (from.length > 0) return { kind: 'pointed to by', tables: from };
   const [sharing] = known(node.shares.keys());
   const through = [...node.shares].find(([n]) => n.table === sharing)![1];
   return { kind: 'same row', through, tables: known([...node.shares].filter(([, t]) => t === through).map(([n]) => n)) };
+}
+
+/** A link that the database declares from one changed table to another, or to itself. */
+export interface LinkOut {
+  readonly to: TableRef;
+  /** How many the database declares, such as two from an order to its billing and shipping address. */
+  readonly count: number;
+  /** Whether it joins rows of this action. */
+  readonly isUsed: boolean;
+}
+
+/** Every declared link between the changed tables, by the table that it starts from. */
+export function linksOut(changes: readonly Change[], links: readonly Link[]): Map<string, LinkOut[]> {
+  const rows = Map.groupBy(changes, (c) => tableId(c.table));
+  const valuesOf = (change: Change, columns: readonly string[]): string[] => [change.before, change.after].flatMap((row) => {
+    const values = columns.map((c) => (row && Object.hasOwn(row, c) ? row[c]! : null));
+    return values.includes(null) ? [] : JSON.stringify(values);
+  });
+  const found = new Map<string, Map<string, LinkOut>>();
+  for (const { from, fromColumns, to, toColumns } of links) {
+    const [starts, ends] = [rows.get(tableId(from)), rows.get(tableId(to))];
+    if (!starts || !ends) continue;
+    const there = new Set(ends.flatMap((c) => valuesOf(c, toColumns)));
+    const isUsed = starts.some((c) => valuesOf(c, fromColumns).some((v) => there.has(v)));
+    const own = found.get(tableId(from)) ?? new Map<string, LinkOut>();
+    const known = own.get(tableId(to));
+    own.set(tableId(to), { to, count: (known?.count ?? 0) + 1, isUsed: isUsed || known?.isUsed === true });
+    found.set(tableId(from), own);
+  }
+  return new Map([...found].map(([id, own]) => [id, [...own.values()]]));
 }
 
 function linkedTables(changes: readonly Change[], links: readonly Link[]): Node[] {

@@ -4,7 +4,7 @@ import { readCatalog, type Source } from './catalog.ts';
 import { codeOf, connect, connectToFirst, inReading, type LocalClient } from './connection.ts';
 import { Courtesy, GaveWay } from './courtesy.ts';
 import { Obstacle, ReadAgain } from './obstacle.ts';
-import { Clock, readRows, Room, type Limits } from './rows.ts';
+import { Clock, readRows, Room, sizeOnDisk, type Limits } from './rows.ts';
 import { watchSnapshot } from './signal.ts';
 
 /**
@@ -66,6 +66,17 @@ function whyStopped(e: unknown): string {
     : `Postgres stopped the reading (error ${code}). Try again.`;
 }
 
+/** For a table past a limit: its size, and how to lift the limit if there is a way. */
+async function inFull(client: LocalClient, source: Source, { code, message }: Obstacle): Promise<string> {
+  if (code !== 'too-slow' && code !== 'too-large') return message;
+  const size = await sizeOnDisk(client, source);
+  const { schema, name } = source.table;
+  const typed = schema === 'public' ? name : `${schema}.${name}`;
+  // Somebody may paste this into a terminal, so a name with other characters is not repeated.
+  const wayOut = code === 'too-slow' ? `; start RowRipple with --table ${/^\w[\w.]*$/.test(typed) ? typed : 'and its name'} to give it all the time it needs` : '';
+  return `${message}${size ? ` (${size})` : ''}${wayOut}`;
+}
+
 const MUTED = { code: 'muted', reason: 'you chose to stop checking it' } as const;
 
 async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: ReadOptions, room: Room, clock: Clock, isLast: boolean): Promise<Reading> {
@@ -86,7 +97,7 @@ async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: R
   const courtesy = new Courtesy(client);
   for (const source of inOrder) {
     if (!isStarted && hasLimit(source)) { clock.start(); isStarted = true; }
-    const { table, columns, key, roughRows, partitioned, members } = source;
+    const { table, columns, key, partitioned, members } = source;
     if (mutedIds.has(tableId(table))) { notChecked.push({ table, ...MUTED }); continue; }
     try {
       found.set(source, {
@@ -95,7 +106,7 @@ async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: R
       });
     } catch (e) {
       if (!(e instanceof Obstacle) || (e instanceof ReadAgain && !isLast)) throw e;
-      notChecked.push({ table, code: e.code, reason: e.message, ...(roughRows === undefined ? {} : { roughRows }) });
+      notChecked.push({ table, code: e.code, reason: await inFull(client, source, e) });
     }
   }
   const tables = catalog.sources.flatMap((source) => found.get(source) ?? []);

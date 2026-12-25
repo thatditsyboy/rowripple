@@ -2,7 +2,11 @@
 
 `npx rowripple run --json <file> -- <command>` writes the whole result to a file. With `--json -` it goes to standard output, and what the command prints there goes to standard error.
 
-**The JSON holds real values from your database.** If RowRipple itself fails (exit code 70), it writes no file, and an older file with that name stays as it was. So check the exit code first.
+**The JSON holds real values from your database.**
+
+**No file means no result.** Before it does anything else, RowRipple deletes an older result with that name. It writes the new one only at the end, so there is no file if the command wasn't found (exit code 127) or couldn't start (126), if RowRipple itself failed (70), or if RowRipple was stopped before the end. Look for the file, not at the exit code: your command can end with the same codes.
+
+A file with that name that isn't a RowRipple result stays until a new result replaces it.
 
 ## Example
 
@@ -71,7 +75,7 @@ A table is always `{ "schema", "name" }`. In SQLite, `schema` is `null`.
 | `after` | the row after. `null` for a removed row |
 | `changedColumns` | the names of the columns that differ. Only for `"changed"` |
 
-Values are always text, also numbers and dates. A missing value (NULL) is `null`. Without a primary key, an edited row is listed as one removed and one added row.
+Values are always text, also numbers and dates. In SQLite, bytes are written as `X'00FF'`, and text that could be mistaken for a number or for bytes gets quotes: `'42'`. A missing value (NULL) is `null`. Without a primary key, an edited row is listed as one removed and one added row.
 
 ### An entry in `notChecked`
 
@@ -79,7 +83,6 @@ Values are always text, also numbers and dates. A missing value (NULL) is `null`
 |---|---|
 | `code` | the reason for a program: `hidden-rows`, `locked`, `no-permission`, `too-large`, `too-slow`, `muted`, `other-database`, `unsupported` or `failed` |
 | `reason` | the reason for a person |
-| `roughRows` | about how many rows the table has, if that is known |
 
 ### An entry in `findings`
 
@@ -95,7 +98,7 @@ Values are always text, also numbers and dates. A missing value (NULL) is `null`
 |---|---|
 | `exitCode` | the exit code of the command |
 | `settleSeconds` | the wait given with `--settle`, or 0 |
-| `late` | positions in `changes` of what was seen only after that wait |
+| `late` | positions in `changes` of the rows first seen after that wait. A row that was already there and only changed again is not among them |
 
 ## Check it in a script
 

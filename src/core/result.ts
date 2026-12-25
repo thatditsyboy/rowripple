@@ -20,7 +20,6 @@ export interface NotChecked {
   readonly code: NotCheckedCode;
   /** One plain sentence for a person. Never contains a password or a row's contents. */
   readonly reason: string;
-  readonly roughRows?: number;
 }
 
 export interface TableRows {

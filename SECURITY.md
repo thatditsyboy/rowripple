@@ -26,5 +26,5 @@ Only the latest version gets fixes.
 
 - The live page, the terminal output and `--json` show real values.
 - A saved report shows table and column names. They can be private too.
-- What you type after `--db` stays in your shell's history. Leave `--db` out, wait until RowRipple asks for the address, and paste it there.
+- What you type after `--db` stays in your shell's history, and other users of the computer can see it in the list of running programs. Leave `--db` out, wait until RowRipple asks for the address, and paste it there.
 - `npx` uses files from the folder you are in, so that folder can replace RowRipple. For an app you don't trust, start it in an empty folder and paste the address there.

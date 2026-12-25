@@ -70,14 +70,14 @@ const counts = (table: Pick<TableData, 'counts'>): string => (['added', 'changed
   .map((k) => `<span class="count ${k}">${KINDS[k][0]} ${table.counts[k].toLocaleString('en')} ${k}</span>`).join(' ');
 
 /** `again` leaves out the column names on wide screens, because the row above has the same. */
-function rowHtml({ change, later, inFinding, columns }: RowData, id: string, again: boolean): string {
+function rowHtml({ change, later, inFinding, columns, moreColumns }: RowData, id: string, again: boolean): string {
   const { kind, before, after } = change;
   const cells = columns.map((c) => `<span class="cell"><span class="col">${text(c)}</span> <span class="val">${
     change.kind === 'changed' ? oldAndNew(cell(change.before, c), cell(change.after, c)) : brief(cell((after ?? before)!, c))}</span></span>`);
   const rest = change.kind === 'changed' ? change.changedColumns.length - columns.length : 0;
   if (rest > 0) cells.push(`<span class="cell dim">and ${count(rest, 'more changed column')}</span>`);
   const badges = [inFinding ? 'look here' : '', later ?? ''].filter(Boolean).map((b) => `<span class="badge">${esc(b)}</span>`).join(' ');
-  return `<details class="row ${kind}${again ? ' again' : ''}" ${key(id)}><summary><span class="kind">${KINDS[kind]}</span><span class="key">${keyHtml(change)} ${badges}</span><span class="cells">${cells.join('')}</span></summary><div class="all">${allColumns(change)}</div></details>`;
+  return `<details class="row ${kind}${again ? ' again' : ''}" ${key(id)}><summary><span class="kind">${KINDS[kind]}</span><span class="key">${keyHtml(change)} ${badges}${moreColumns > 0 ? ` <span class="rest">${count(moreColumns, 'more column')}</span>` : ''}</span><span class="cells">${cells.join('')}</span></summary><div class="all">${allColumns(change)}</div></details>`;
 }
 
 const keyHtml = ({ key: columns }: Change): string => (columns === null ? '<span class="none">no primary key</span>'
@@ -125,10 +125,11 @@ ${all.slice(0, ROWS_AT_ONCE).join('')}${folded.length === 0 ? '' : `<details cla
 
 function overviewHtml(a: ActionData, where: Where): string {
   if (a.tables.length < 2) return '';
-  const link = (t: TableName): string => `<a href="#${anchor(where, t)}">${name(t.name)}</a>`;
-  const relation = ({ relation: r }: TableData): string => (r === null ? '' : `${esc(r.before)} ${r.tables.slice(0, 2).map(link).join(', ')}${r.tables.length > 2 ? ` and ${r.tables.length - 2} more` : ''} ${esc(r.after)}`);
+  const link = (t: TableName, inBackground = false): string => `<a href="#${anchor(inBackground && where === 'current' ? 'background' : where, t)}">${name(t.name)}</a>`;
+  const relation = ({ relations }: TableData): string => relations.map(({ before, tables, after }) =>
+    [esc(before), tables.map((t) => `${link(t.table, t.inBackground)}${t.remark && ` ${esc(t.remark)}`}`).join(', '), esc(after)].filter(Boolean).join(' ')).join('; ');
   const lines = a.tables.map((t) => `<tr ${key('touched', t.table.id)}><th scope="row">${link(t.table)}</th><td>${counts(t)}${t.hasFinding ? '<span class="badge">look here</span>' : ''}</td><td class="dim">${relation(t)}</td></tr>`);
-  if (a.linked < a.tables.length) lines.splice(a.linked, 0, `<tr class="apart" ${key('apart')}><td colspan="3">${a.linked === 0 ? 'The database declares no links between these rows.' : 'No declared link to the rows above:'}</td></tr>`);
+  if (a.linked < a.tables.length) lines.splice(a.linked, 0, `<tr class="apart" ${key('apart')}><td colspan="3">${a.linked === 0 ? 'No declared link joins these rows.' : 'Not linked to the rows above:'}</td></tr>`);
   const table = (some: readonly string[]): string => `<table class="touched"><tbody>${some.join('')}</tbody></table>`;
   return `<section ${key(where, 'touched')}><h2>What was touched</h2>${table(lines.slice(0, TABLES_AT_ONCE))}${
     lines.length <= TABLES_AT_ONCE ? '' : `<details class="part"><summary>Show ${count(lines.length - TABLES_AT_ONCE, 'more line')}</summary>${table(lines.slice(TABLES_AT_ONCE))}</details>`}</section>`;
@@ -151,7 +152,7 @@ const besideHeadline = (a: ActionData, where: Where): string =>
 function detailsHtml(a: ActionData, where: Where): string {
   const isCurrent = where === 'current';
   return `${overviewHtml(a, where)}
-${a.tables.length === 0 ? '' : `<h2 ${key(where, 'rows')}>Every changed row</h2><p class="dim" ${key(where, 'hint')}>Open a row to see all its columns.</p>`}
+${a.tables.length === 0 ? '' : `<h2 ${key(where, 'rows')}>Every changed row</h2><p class="dim" ${key(where, 'hint')}>Open a row to see all its columns.${a.hasRowTimes ? ' Times inside rows stand as the database holds them, often in UTC. All other times on this page are your computer\'s.' : ''}</p>`}
 ${a.tables.map((t) => tableHtml(t, where)).join('')}
 ${a.background === null ? '' : `<details class="part" id="background" ${key(where, 'background')}${isCurrent && a.tables.length === 0 ? ' open' : ''}><summary>${esc(a.background.headline)}</summary><div><p>These tables kept changing while RowRipple was getting ready, so they may change without you. ${isCurrent ? 'If one belongs to your click, press "Treat as normal".' : ''}</p>${findingsHtml(a.background.findings, isCurrent ? 'background' : 'previous')}${a.background.tables.map((t) => tableHtml(t, isCurrent ? 'background' : 'previous')).join('')}</div></details>`}
 ${a.notChecked.length === 0 ? '' : `<section id="${where}-not-checked" ${key(where, 'not checked')}><h2>Not checked: ${a.notChecked.length}</h2>
@@ -175,8 +176,8 @@ export function partsOf(data: PageData): Parts {
     activity: esc(data.activity),
     trouble: data.trouble === null ? '' : `<p class="box trouble">${esc(data.trouble)}</p>`,
     buttons: data.ready ? `${backTo(data.app)}${data.action === null ? '' : '<a class="button" href="save">Save report</a>'}${button('check', 'Check now')}${data.canStartNext ? button('next', 'Start next action', 'main') : ''}` : '',
-    limits: `${data.next === null ? '' : `<p ${key('next')}>${esc(data.next)}</p>`}<p class="dim" ${key('limits')}>${action === null ? '' : `${esc(action.times)} `}${data.notChecked === null ? '' : action === null || action.notChecked.length === 0 ? text(data.notChecked) : `<a href="#current-not-checked">${text(data.notChecked)}</a>`}${
-      action?.background ? ` <a href="#background">${action.tables.length === 0 ? 'Show these rows.' : esc(action.background.headline)}</a>` : ''}${action?.cut ? ` ${esc(action.cut)}` : ''}</p>${action === null ? '' : besideHeadline(action, 'current')}`,
+    limits: `${data.next === null || data.secondClick !== null ? '' : `<p ${key('next')}>${esc(data.next)}</p>`}<p class="dim" ${key('limits')}>${action === null ? '' : `${esc(action.times)} `}${data.notChecked === null ? '' : action === null || action.notChecked.length === 0 ? text(data.notChecked) : `<a href="#current-not-checked">${text(data.notChecked)}</a>`}${
+      action?.background ? ` <a href="#background">${action.tables.length === 0 ? 'Show these rows.' : esc(action.background.headline)}</a>` : ''}${action?.cut ? ` ${esc(action.cut)}` : ''}</p>${data.secondClick === null ? '' : `<div class="box second" ${key('second click')}><p>${esc(data.secondClick)}</p>${button('next', 'Start next action')}</div>`}${action === null ? '' : besideHeadline(action, 'current')}`,
     action: action === null ? '' : detailsHtml(action, 'current'),
     previous: data.previousError !== null ? `<p class="box trouble" ${key('previous error')}>Previous action: ${esc(data.previousError)}</p>` : previous === null ? '' : `<details class="part" ${key('previous')}><summary>Previous action: ${esc(previous.headline)}</summary><div><p class="dim">${esc(previous.times)}${previous.cut === null ? '' : ` ${esc(previous.cut)}`}</p>${besideHeadline(previous, 'previous')}${detailsHtml(previous, 'previous')}</div></details>`,
   };

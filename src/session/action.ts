@@ -4,7 +4,10 @@ import { problems, tableId, type Change, type Reading, type Result } from '../co
 /** What one action changed so far. */
 export interface Action {
   readonly result: Result;
-  /** For each of `result.changes`: how many milliseconds after the first changes it was seen, or null if it came with them. */
+  /**
+   * For each of `result.changes`: how many milliseconds after the first changes its row was first seen, or null if
+   * the row was among them. A row that was there and changed again later is not late.
+   */
   readonly later: readonly (number | null)[];
   /** For each of `result.changes`: true if its table was already changing before the user's click. */
   readonly background: readonly boolean[];
@@ -20,9 +23,12 @@ export class ActionLog {
   readonly #start: Reading;
   readonly #isBackground: (table: string) => boolean;
   #result: Result | null = null;
-  /** For each change of `#result`: when it was first seen. */
+  /** For each change of `#result`: when its row was first seen. */
   #seenAt: number[] = [];
-  #seen = new Map<string, number[]>();
+  /** How often each exact change was in the reading before. */
+  #seen = new Map<string, number>();
+  /** When each row was first seen in this action. Equal rows without a key have one time each. */
+  readonly #firstSeen = new Map<string, number[]>();
   #newsAt: number | null = null;
   /** For each table: in how many readings its changes were different from the reading before. */
   readonly #stirs = new Map<string, number>();
@@ -35,22 +41,16 @@ export class ActionLog {
   /** Throws if the result can't be trusted. */
   add(now: Reading, asked: boolean): Action {
     const result = trusted(this.#start, now);
-    const seen = new Map<string, number[]>();
-    const stirred = new Set<string>();
-    this.#seenAt = result.changes.map((change) => {
-      const id = identity(change);
-      const times = seen.get(id) ?? [];
-      const known = this.#seen.get(id)?.[times.length];
-      if (known === undefined) stirred.add(tableId(change.table));
-      times.push(known ?? now.at);
-      seen.set(id, times);
-      return times.at(-1)!;
+    const seen = new Map<string, number>();
+    for (const change of result.changes) seen.set(contents(change), (seen.get(contents(change)) ?? 0) + 1);
+    // Different contents, or a change that was undone, means that something happened in the table.
+    const stirred = new Set([...result.changes, ...this.#result?.changes ?? []]
+      .filter((c) => seen.get(contents(c)) !== this.#seen.get(contents(c))).map((c) => tableId(c.table)));
+    this.#seenAt = numbered(result.changes).map(({ id, nth }) => {
+      const times = this.#firstSeen.get(id) ?? [];
+      this.#firstSeen.set(id, times);
+      return (times[nth] ??= now.at);
     });
-    // A change that was undone leaves fewer than before.
-    for (const change of this.#result?.changes ?? []) {
-      const id = identity(change);
-      if ((seen.get(id)?.length ?? 0) < this.#seen.get(id)!.length) stirred.add(tableId(change.table));
-    }
     if (asked || [...stirred].some((table) => !this.#isBackground(table) || !this.#stirs.has(table))) this.#newsAt = now.at;
     for (const table of stirred) this.#stirs.set(table, (this.#stirs.get(table) ?? 0) + 1);
     this.#seen = seen;
@@ -76,8 +76,28 @@ export class ActionLog {
   }
 }
 
-/** Equal rows of a table without a key are told apart only by counting them. */
-const identity = (c: Change): string => JSON.stringify([tableId(c.table), c.kind, Object.entries(c.before ?? {}), Object.entries(c.after ?? {})]);
+const contents = (c: Change): string => JSON.stringify([tableId(c.table), c.kind, Object.entries(c.before ?? {}), Object.entries(c.after ?? {})]);
+
+/**
+ * Which row each change is about: its table and key, or all its contents if it has no complete key. `nth` tells
+ * equal rows apart by counting.
+ */
+function numbered(changes: readonly Change[]): { id: string; nth: number }[] {
+  const count = new Map<string, number>();
+  return changes.map((c) => {
+    const key = c.key && Object.entries(c.key);
+    const id = key && key.every(([, value]) => value !== null) ? JSON.stringify([tableId(c.table), key]) : contents(c);
+    const nth = count.get(id) ?? 0;
+    count.set(id, nth + 1);
+    return { id, nth };
+  });
+}
+
+/** Positions of the changes in `now` whose rows `first` does not have. A row that only changed again is not among them. */
+export function newRows(first: Result, now: Result): number[] {
+  const known = new Set(numbered(first.changes).map(({ id, nth }) => `${nth} ${id}`));
+  return numbered(now.changes).flatMap(({ id, nth }, at) => (known.has(`${nth} ${id}`) ? [] : at));
+}
 
 /** Compares, and refuses a result that breaks our own promise. */
 export function trusted(before: Reading, after: Reading): Result {

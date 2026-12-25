@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sqlite from 'node:sqlite';
 import { test } from 'node:test';
-import { sentenceFor } from './errors.ts';
+import { sentenceFor, whyNotStarted } from './errors.ts';
 import { DEMO_HELP, HELP, RUN_HELP } from './help.ts';
 import { IN_HELP, LIMITS, limitsText } from '../../core/limits.ts';
 import { nodeProblem } from './node.ts';
@@ -35,7 +35,7 @@ test('help shows the most important limits and where to find the rest', async ()
   LIMITS.forEach(({ text }, i) => assert.equal(flat.includes(text), i < IN_HELP, text));
   assert.equal(IN_HELP, 3);
   assert.ok(LIMITS.length <= 14, 'nobody reads a longer list');
-  for (const topic of [/only on a Mac and with Postgres 17/, /added or dropped/, /renamed or replaced/, /without a primary key/, /sequences/, /large objects/, /PgBouncer/]) assert.ok(LIMITS.some(({ text }) => topic.test(text)), String(topic));
+  for (const topic of [/only on a Mac and with Postgres 17/, /added or dropped/, /renamed table/, /replaced by one with the same columns/, /migration/, /query log/, /without a primary key/, /sequences/, /large objects/, /PgBouncer/]) assert.ok(LIMITS.some(({ text }) => topic.test(text)), String(topic));
   assert.match(HELP, /npx rowripple limits/);
   const all = await rowripple(['limits']);
   assert.deepEqual([all.code, all.out, all.err], [0, limitsText(), '']);
@@ -101,4 +101,18 @@ test('errors of Node are translated, and nothing private is repeated', () => {
     assert.match(sentenceFor(odd), /^RowRipple made a mistake and had to stop \([\w ]+\)\. Please report this/);
     assert.doesNotMatch(sentenceFor(odd), /hunter2|Users/);
   }
+});
+
+test('the help says what goes before each click, and names every option', () => {
+  assert.match(HELP, /reads the database before and after a click, and compares the two readings/);
+  assert.match(HELP, /Press "Start next action" on the page before each new click/);
+  for (const option of ['--db', '--table', '--version', '--json', '--settle']) assert.ok(HELP.includes(option), option);
+});
+
+test('a command that does not start gets a reason and a next step', () => {
+  assert.match(whyNotStarted('./x.sh', 'ENOEXEC'), /first line such as #!\/bin\/sh\. Or name the program yourself: -- sh \.\/x\.sh$/);
+  assert.match(whyNotStarted('./x.sh', 'EACCES'), /not marked as a program.*-- sh \.\/x\.sh$/);
+  assert.match(whyNotStarted('nope', 'ENOENT'), /was not found.*sh -c/);
+  assert.match(whyNotStarted('x', undefined), /could not be started\. Check/);
+  assert.doesNotMatch(whyNotStarted('a; rm b', 'ENOEXEC'), /-- sh a/, 'the advice is made to be copied');
 });

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, fstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -179,6 +179,53 @@ test('an app that was killed: its last rows are seen and its files stay exactly 
   assert.deepEqual(contents(file), before);
 });
 
+/** Everything we can know about files that stayed. Why they did can't be told. */
+const STAYED = /^app\.db-wal and app\.db-shm were still beside the database at the end of this reading, although no program seemed to be using it\. SQLite made them for this database and they can hold its latest changes, so don't delete them\.$/;
+
+test('side files that stayed because the app crashed are mentioned without a guess at the cause', async (t) => {
+  const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE v (a)');
+  const reader = await openSqlite({ kind: 'sqlite', file });
+  const app = await program(t, file);
+  await app.run('INSERT INTO v VALUES (1)');
+  await app.kill();
+  assert.match((await reader.read()).notes.join(), STAYED);
+});
+
+/** Finds an open handle here. On Windows, renaming the file fails while one is open. */
+function assertNotOpen(file: string): void {
+  if (process.platform !== 'win32') {
+    const { ino, dev } = statSync(file);
+    for (let handle = 3; handle < 200; handle++) {
+      const open = (() => { try { return fstatSync(handle); } catch { return undefined; } })();
+      assert.ok(!(open?.ino === ino && open.dev === dev), `${path.basename(file)} is still open`);
+    }
+  }
+  renameSync(file, `${file}.moved`);
+  renameSync(`${file}.moved`, file);
+}
+
+for (const mode of ['DELETE', 'WAL']) {
+  test(`no file stays open after a reading, a failed one, or closing, journal ${mode}`, async (t) => {
+    const file = make(t, `PRAGMA journal_mode = ${mode}; CREATE TABLE v (a); INSERT INTO v VALUES ('bad path'); ALTER TABLE v ADD COLUMN b AS (json_extract('{}', a)); CREATE TABLE w (a); INSERT INTO w VALUES (1)`);
+    const reader = await openSqlite({ kind: 'sqlite', file });
+    assertNotOpen(file);
+    assert.equal((await reader.read()).notChecked.length, 1);
+    assertNotOpen(file);
+    await (await reader.openSignal!()).look();
+    assertNotOpen(file);
+    const unfinished = reader.read().catch(() => {});
+    await reader.close();
+    assertNotOpen(file);
+    assert.equal(await Promise.race([unfinished.then(() => 'done'), sleep(0, 'still running')]), 'done');
+    const text = path.join(path.dirname(file), 'text.db');
+    writeFileSync(text, 'not a database, '.repeat(20));
+    await assert.rejects(readOnce(text));
+    assertNotOpen(text);
+    writeFileSync(file, readFileSync(file));
+    rmSync(file);
+  });
+}
+
 test('side files that stayed because the app closed during a reading are mentioned once', async (t) => {
   const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE v (a)');
   const app = await program(t, file);
@@ -199,7 +246,7 @@ test('side files that stayed because the app closed during a reading are mention
   await once(slow, 'exit');
   const first = await reader.read();
   assert.equal((rows(first, 'v') as unknown[]).length, 5);
-  assert.match(first.notes.join(), /app\.db-wal and app\.db-shm stayed/);
+  assert.match(first.notes.join(), STAYED);
   assert.deepEqual((await reader.read()).notes, []);
 });
 

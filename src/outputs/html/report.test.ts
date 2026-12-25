@@ -23,7 +23,7 @@ const planted: Result = {
     { table: t('people'), kind: 'changed', key: { id: '5' }, before: { id: '5', city: SECRETS.old, plan: 'free' }, after: { id: '5', city: 'Leeds-on-Sea', plan: 'gold' }, changedColumns: ['city', 'plan'] },
   ],
   checked: [{ table: t('people'), rowsBefore: 48_213, rowsAfter: 48_214 }, { table: t(`orders_${SECRETS.mail}`), rowsBefore: 1, rowsAfter: 1 }],
-  notChecked: [{ table: t('jobs'), code: 'failed', reason: SECRETS.note, roughRows: 91_357 }], notes: [SECRETS.note], findings: [], links: [],
+  notChecked: [{ table: t('jobs'), code: 'failed', reason: SECRETS.note }], notes: [SECRETS.note], findings: [], links: [],
 };
 
 /** The secret itself, its parts, and simple disguises. */
@@ -159,4 +159,14 @@ test('names and shown values never become markup', () => {
   assert.equal(html.match(/<\/style>/g)!.length, 1);
   assert.equal(html.match(/<bdi>/g)!.length, html.match(/<\/bdi>/g)!.length);
   assert.ok(html.includes('&#60;script&#62;'), 'the names should be there, as text');
+});
+
+test('every declared link between the changed tables is named', () => {
+  const link = (from: string, column: string, to: string) => ({ from: t(from), fromColumns: [column], to: t(to), toColumns: ['id'] });
+  const html = plain(file(only(['orders', 'lines', 'prices'].map((name) => added(name, { id: '1' })), {
+    links: [link('lines', 'order_id', 'orders'), link('prices', 'order_id', 'orders'), link('prices', 'line_id', 'lines'), link('orders', 'parent_id', 'orders'), link('lines', 'gift_id', 'orders'), link('lines', 'x', 'unchanged')],
+  })));
+  assert.match(html, /prices \+ 1 row added refers to (?:orders and lines|lines and orders)/);
+  assert.match(html, /lines \+ 1 row added refers to orders \(2 links\)/);
+  assert.match(html, /orders \+ 1 row added refers to orders ; 2 other tables here refer to it/);
 });

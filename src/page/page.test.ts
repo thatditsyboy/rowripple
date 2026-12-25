@@ -32,7 +32,7 @@ test('before a reading it never claims that nothing changed', () => {
 test('a result names rows, values, both times and what was not checked', () => {
   const html = show({ views: [t('totals')], notes: ['a note'] });
   for (const part of ['4 rows changed in 3 tables.', '1 table not checked: payouts.', 'Not checked: 1', 'row-level security', '<bdi>12</bdi></del> → <ins><span class="sr">after </span><bdi>11</bdi>', '<td class="val"><bdi>12</bdi></td><td class="val"><bdi>11</bdi></td>', 'order_confirmed', 'totals', 'a note', 'Checked: 4 tables']) assert.ok(html.includes(part), part);
-  assert.match(html, /Compared \d\d:\d\d:\d\d with \d\d:\d\d:\d\d\./);
+  assert.match(html, /Compared two readings of the database, taken at \d\d:\d\d:\d\d and \d\d:\d\d:\d\d\./);
   assert.equal(pageData({ ...state, action: asAction({ changes: [] }) }).said, 'No changes in the 4 tables checked.');
   assert.ok(show({ notChecked: [] }).includes('Every table was checked.'));
   assert.match(show({}), />Stop checking</);
@@ -61,6 +61,37 @@ test('a column that is new or gone was not compared, and is not called unchanged
   assert.match(same!, />id</); assert.doesNotMatch(same!, /fresh|old|NOW|WAS/);
   assert.match(isNew!, /fresh[^]*NOW/); assert.match(isGone!, /old[^]*WAS/);
   assert.doesNotMatch(show({}), /Not compared/);
+});
+
+test('rows that arrive long after the first ones bring up the forgotten button, and others do not', () => {
+  const late = (later: (number | null)[], background = [false, false, false, false]) => page({ action: asAction({}, { later, background }) });
+  const html = late([null, null, 27_400, 31_000]);
+  assert.match(html, /<div class="box second"[^>]*><p>2 rows arrived 27 s or more after the first\. Was that a second click\?[^<]*Press &#34;Start next action&#34; before each click[^<]*<\/p><form method="post" action="next">/);
+  assert.doesNotMatch(html, /Before each new click, press/, 'one hint is enough');
+  for (const quiet of [late([null, null, 4000, 9900]), late([null, null, null, 60_000], [false, false, false, true])]) {
+    assert.doesNotMatch(quiet, /class="box second"/);
+    assert.match(quiet, /Before each new click, press &#34;Start next action&#34;\./);
+  }
+});
+
+test('an action that was started before anything happened is not shown as a previous one', () => {
+  const nothing = { changes: [], findings: [] };
+  assert.doesNotMatch(page({ previous: asAction(nothing) }), /Previous action/);
+  assert.match(page({ previous: asAction() }), /Previous action: 4 rows changed/);
+  assert.match(page({ previous: asAction({ ...nothing, notes: ['The columns of a changed between the readings: added b.'] }) }), /Previous action: No changes/);
+});
+
+test('a folded row says how many columns it hides', () => {
+  const wide = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [i === 0 ? 'id' : `c${i}`, `${i}`]));
+  assert.match(show({ changes: [add('a', wide)], findings: [] }), /<span class="rest">11 more columns<\/span><\/span><span class="cells">/);
+  assert.match(show({ changes: [{ table: t('a'), kind: 'changed', key: { id: '0' }, before: wide, after: { ...wide, c1: 'x' }, changedColumns: ['c1'] }], findings: [] }), />14 more columns</);
+  assert.doesNotMatch(show({ changes: [add('a', { id: '1', x: 'y' })], findings: [] }), /more column/);
+});
+
+test('times inside rows are explained only where there are some', () => {
+  const at = (value: string) => show({ changes: [add('a', { id: '1', x: value })], findings: [] });
+  for (const time of ['2026-12-25 12:05:45.99', '2026-12-25T12:05:45Z', '2026-12-25 12:05:45+05:30']) assert.match(at(time), /often in UTC/, time);
+  for (const other of ['2026-12-25', '12:05', 'on 2026-12-25 12:05']) assert.doesNotMatch(at(other), /UTC/, other);
 });
 
 test('while the connection is lost it does not promise that rows appear by themselves', () => {
@@ -142,23 +173,39 @@ test('missing, empty and absent values look different; long lists say that they 
 const add = (table: string, row: Record<string, string | null>, kind: 'added' | 'changed' = 'added'): Change =>
   (kind === 'added' ? { table: t(table), kind, key: { id: row['id'] ?? null }, before: null, after: row } : { table: t(table), kind, key: { id: row['id'] ?? null }, before: row, after: row, changedColumns: ['id'] });
 const link = (from: string, column: string, to: string): Link => ({ from: t(from), fromColumns: [column], to: t(to), toColumns: ['id'] });
-const order = (changes: Change[], links: Link[]) => pageData({ ...state, action: asAction({ changes, links, findings: [] }) }).action!.tables.map(({ table, relation: r }) => [table.name, r && [r.before, ...r.tables.map((x) => x.name), r.after].filter(Boolean).join(' ')]);
+const order = (changes: Change[], links: Link[]) => pageData({ ...state, action: asAction({ changes, links, findings: [] }) }).action!.tables.map(({ table, relations }) =>
+  [table.name, relations.map((r) => [r.before, r.tables.map((x) => `${x.table.name}${x.remark && ` ${x.remark}`}`).join(', '), r.after].filter(Boolean).join(' ')).join('; ')]);
 
 test('the row that most others point to comes first, tables without a link last', () => {
   const changes = [add('caches', { id: '1' }, 'changed'), add('emails', { id: '4', user_id: '3' }), add('lines', { id: '1', order_id: '9', user_id: null }), add('lines', { id: '2', order_id: '9' }),
     add('orders', { id: '9', user_id: '3', address_id: '7' }), add('prices', { id: '1', line_id: '2' }), add('addresses', { id: '7' }), add('payments', { id: '1', order_id: '9' }), add('sessions', { id: '1' }, 'changed')];
   const links = [link('emails', 'user_id', 'users'), link('orders', 'user_id', 'users'), link('lines', 'user_id', 'users'), link('lines', 'order_id', 'orders'), link('prices', 'line_id', 'lines'), link('orders', 'address_id', 'addresses'), link('payments', 'order_id', 'orders')];
-  const expected = [['orders', '2 tables below point to it'], ['lines', 'points to orders'], ['addresses', 'orders points to it'], ['payments', 'points to orders'],
-    ['emails', 'points to the same users row as orders'], ['prices', 'points to lines'], ['caches', null], ['sessions', null]];
+  const expected = [['orders', 'refers to addresses; 2 tables below refer to it'], ['lines', 'refers to orders'], ['addresses', 'orders refers to it'], ['payments', 'refers to orders'],
+    ['emails', 'same row in users as orders'], ['prices', 'refers to lines'], ['caches', ''], ['sessions', '']];
   assert.deepEqual(order(changes, links), expected);
   // Only links between these very rows count, not links between their tables.
-  assert.deepEqual(order([add('lines', { id: '1', order_id: '8' }), add('orders', { id: '9' })], links), [['lines', null], ['orders', null]]);
+  assert.deepEqual(order([add('lines', { id: '1', order_id: '8' }), add('orders', { id: '9' })], links), [['lines', 'has a declared link, not used by these rows, to orders'], ['orders', '']]);
   assert.deepEqual(order(changes, []).map(([name]) => name), ['caches', 'emails', 'lines', 'orders', 'prices', 'addresses', 'payments', 'sessions']);
   // A new row counts more than an old one that more tables point to, such as the customer.
   const customer = [add('users', { id: '3' }, 'changed'), add('emails', { id: '4', user_id: '3' }), add('orders', { id: '9', user_id: '3' }), add('payments', { id: '1', order_id: '9' })];
   assert.equal(order(customer, links)[0]![0], 'orders');
   // A table that points to itself, and a circle.
-  assert.deepEqual(order([add('a', { id: '1', a_id: '1', b_id: '1' }), add('b', { id: '1', a_id: '1' })], [link('a', 'a_id', 'a'), link('a', 'b_id', 'b'), link('b', 'a_id', 'a')]), [['a', '1 table below points to it'], ['b', 'points to a']]);
+  assert.deepEqual(order([add('a', { id: '1', a_id: '1', b_id: '1' }), add('b', { id: '1', a_id: '1' })], [link('a', 'a_id', 'a'), link('a', 'b_id', 'b'), link('b', 'a_id', 'a')]), [['a', 'refers to a, b; 1 table below refers to it'], ['b', 'refers to a']]);
+});
+
+test('every declared link between the changed tables is shown, also between equals and to the background', () => {
+  const changes = [add('orders', { id: '9', bill_id: '7', ship_id: '7', parent_id: '9' }), add('lines', { id: '1', order_id: '9', stock_id: '5' }), add('prices', { id: '1', order_id: '9', line_id: '1' }), add('stock', { id: '5' }), add('addresses', { id: '7' })];
+  const links = [link('lines', 'order_id', 'orders'), link('lines', 'stock_id', 'stock'), link('prices', 'order_id', 'orders'), link('prices', 'line_id', 'lines'),
+    link('orders', 'bill_id', 'addresses'), link('orders', 'ship_id', 'addresses'), link('orders', 'parent_id', 'orders'), link('stock', 'order_id', 'orders'), link('lines', 'x', 'unchanged')];
+  const texts = Object.fromEntries(order(changes, links));
+  assert.equal(texts['prices'], 'refers to orders, lines');
+  assert.equal(texts['lines'], 'refers to orders, stock');
+  assert.equal(texts['orders'], 'refers to addresses (2 links), orders; 2 tables below refer to it');
+  assert.match(texts['stock']!, /has a declared link, not used by these rows, to orders$/);
+  assert.doesNotMatch(JSON.stringify(texts), /unchanged/);
+  const html = page({ action: asAction({ changes, links, findings: [] }, { background: [false, false, false, true, false] }) });
+  const to = /refers to <a[^>]*>[^]*?orders<\/bdi><\/span><\/a>, <a href="#(background-[\w-]+)"/.exec(html)!;
+  assert.ok(html.includes(`id="${to[1]}"`), 'the link leads into the background group');
 });
 
 test('a folded row shows columns that differ or say something, and names the empty ones when opened', () => {

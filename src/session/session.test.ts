@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tableId, type Reader, type Reading, type ReadOptions, type TableRef, type Value } from '../core/result.ts';
+import { ActionLog, newRows, trusted } from './action.ts';
 import { startSession, TIMING, type Session } from './index.ts';
 import { tablesCalled } from './named.ts';
 import { test } from '../../test/time-limit.ts';
@@ -35,7 +36,7 @@ function fake(options: { signal?: boolean; takes?: number } = {}) {
     return {
       database: 'sqlite', at, tables: all.filter((t) => !muted.has(tableId(t.table)) && !isSlow(t.table)), links: [], views: [], notes: [],
       notChecked: all.flatMap((t): Reading['notChecked'] => (muted.has(tableId(t.table)) ? [{ table: t.table, code: 'muted', reason: 'you chose to stop checking it' }]
-        : isSlow(t.table) ? [{ table: t.table, code: 'too-slow', reason: 'too slow', roughRows: 9 }] : [])),
+        : isSlow(t.table) ? [{ table: t.table, code: 'too-slow', reason: 'too slow' }] : [])),
     };
   };
   const reader: Reader = { read, async close() {} };
@@ -276,6 +277,23 @@ test('late rows join the result, marked with how much later they came', async ()
   assert.deepEqual([s.state().action!.later, s.state().action!.newsAt], [later, newsAt], 'an unchanged result is not news');
 });
 
+test('a row that was there and changes again is news, but not late', async () => {
+  const table = { schema: null, name: 'orders' };
+  const at = (time: number, rows: Value[][], key = ['id']): Reading => ({ database: 'sqlite', at: time, tables: [{ table, columns: ['id', 'status'], key, rows }], notChecked: [], links: [], views: [], notes: [] });
+  const log = new ActionLog(at(0, [['1', 'old']]), () => false);
+  log.add(at(1000, [['1', 'old'], ['2', 'new']]), false);
+  const paid = log.add(at(5000, [['1', 'seen'], ['2', 'paid']]), false);
+  assert.deepEqual([paid.result.changes.map((c) => c.after!['id']), paid.later, paid.newsAt], [['1', '2'], [4000, null], 5000]);
+  log.add(at(6000, [['1', 'seen']]), false);
+  assert.deepEqual(log.add(at(7000, [['1', 'seen'], ['2', 'back']]), false).later, [4000, null], 'gone and back is still the same row');
+  const [first, settled] = [trusted(at(0, []), at(1, [['2', 'new']])), trusted(at(0, []), at(2, [['2', 'paid'], ['3', 'x']]))];
+  assert.deepEqual(newRows(first, settled), [1], 'the same rule for "run --settle"');
+  // Without a key there is no telling: other contents are another row, and equal rows are counted.
+  const loose = new ActionLog(at(0, [], []), () => false);
+  loose.add(at(1000, [['2', 'new']], []), false);
+  assert.deepEqual(loose.add(at(3000, [['2', 'new'], ['2', 'new'], ['3', 'x']], []), false).later, [null, 2000, 2000]);
+});
+
 test('a save during a reading is not forgotten', async () => {
   const { db, reader } = fake({ takes: 60 });
   const s = begin(reader);
@@ -380,24 +398,33 @@ test('a muted table is not read, and is explained', async () => {
   assert.deepEqual(reasons(), []);
 });
 
-test('a table past a limit is not tried in every reading, and keeps its reason', async () => {
+test('a table past a limit is tried again whenever the user asks, but not in every reading', async () => {
   const { db, reader } = fake();
   db.slow = ['jobs'];
   const s = begin(reader);
+  await sleep(20); db.save('orders', 'early'); await sleep(90); db.save('orders', 'early too'); // so that it reads three times
   await s.ready;
-  const tried = () => !db.asked.at(-1)!.muted!.some((t) => t.name === 'jobs');
-  const reasons = () => s.state().action!.result.notChecked.map((n) => [n.table.name, n.code, n.reason, n.roughRows]);
+  assert.deepEqual([db.reads, db.asked.map((o) => o.muted!.length)], [3, [0, 0, 1]], 'two tries are enough before the first click');
+  const tried = () => db.asked.at(-1)!.muted!.length === 0;
+  const reasons = () => s.state().action!.result.notChecked.map((n) => [n.table.name, n.code, n.reason]);
+  const { reads } = db;
+  db.save('orders', '2');
+  await until('a reading by itself', () => db.reads > reads && db.busy === 0);
+  assert.equal(tried(), false, 'it has no starting point, and each try can cost seconds');
+  await until('the row', () => ids(s)?.length === 1);
+  assert.deepEqual(reasons(), [['jobs', 'too-slow', 'too slow; it is tried again from the next action']]);
+  await s.checkNow();
   assert.equal(tried(), true);
+  for (let i = 0; i < 3; i++) { await s.startNext(); assert.equal(tried(), true, `start ${i}`); }
+
+  db.slow = []; // the computer is calm again
   await s.checkNow();
-  assert.deepEqual([tried(), reasons()], [false, [['jobs', 'too-slow', 'too slow', 9]]]);
-  await s.startNext();
-  assert.equal(tried(), true, 'the first time may have been bad luck');
-  await s.startNext();
-  assert.equal(tried(), false, 'twice is enough');
-  await s.checkNow();
-  assert.deepEqual(reasons(), [['jobs', 'too-slow', 'too slow', 9]]);
-  await s.mute(tableId(table('jobs')), true);
-  assert.deepEqual(reasons(), [['jobs', 'muted', 'you chose to stop checking it', undefined]]);
+  const now = [['jobs', 'too-slow', 'too slow (first reading only); it could be read just now, so press "Start next action" to check it from here']];
+  assert.deepEqual(reasons(), now);
+  await s.startNext(); await s.checkNow();
+  assert.deepEqual(reasons(), []);
+  db.slow = ['jobs']; await s.checkNow();
+  assert.deepEqual(reasons(), [['jobs', 'too-slow', 'too slow (second reading only); press "Check now" to try again']]);
 });
 
 test('a table that was slow only once is checked again from the next action', async () => {

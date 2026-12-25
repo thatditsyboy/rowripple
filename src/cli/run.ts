@@ -1,20 +1,20 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, openSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import tty from 'node:tty';
 import { parseArgs } from 'node:util';
-import type { Change, Database, Reader, Result } from '../core/result.ts';
+import type { Database, Reader } from '../core/result.ts';
 import { resultJson, type RunResult } from '../outputs/json/index.ts';
 import { resultText } from '../outputs/terminal/index.ts';
 import { openPostgres } from '../readers/postgres/index.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
-import { trusted } from '../session/action.ts';
+import { newRows, trusted } from '../session/action.ts';
 import { mustExist, tablesCalled } from '../session/named.ts';
 import { printable } from './find-db/address.ts';
 import { chooseDatabase } from './find-db/index.ts';
-import { sentenceFor } from './messages/errors.ts';
+import { sentenceFor, whyNotStarted } from './messages/errors.ts';
 import { RUN_HELP } from './messages/help.ts';
 
 /** RowRipple itself failed. 70 is "internal software error" in the old sysexits list, and rare elsewhere. */
@@ -49,12 +49,13 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   let reader: Reader | undefined;
   const signals = catchSignals();
   try {
+    const jsonFile = removeOldResult(args);
     const options = optionsIn(args);
     if (options === 'help') { process.stdout.write(RUN_HELP); return 0; }
     const database = await signals.orStop(tools.choose(options.db));
     if (!database) return OUR_FAILURE; // chooseDatabase has said why
     // Before the command runs, so that a wrong path doesn't cost its result.
-    if (options.json !== undefined) json = prepareJson(options.json, database);
+    if (options.json !== undefined) json = prepareJson(options.json, jsonFile, database);
     reader = await signals.orStop(tools.open(database));
     const readOptions = { noTimeLimit: options.tables.flatMap(tablesCalled) };
     const before = await signals.orStop(reader.read(readOptions));
@@ -68,7 +69,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
     if (settleSeconds > 0) {
       await signals.orStop(wait(settleSeconds * 1000));
       const settled = trusted(before, await signals.orStop(reader.read(readOptions)));
-      late = newChanges(result, settled);
+      late = newRows(result, settled);
       result = settled;
     }
     say(`\n${resultText(result, { colour: hasColour(), late: new Set(late) })}`);
@@ -86,14 +87,43 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   }
 }
 
+const OPTIONS = { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } as const;
+
+/** What belongs to RowRipple and not to the command. */
+function beforeCommand(args: readonly string[]): string[] {
+  const end = args.indexOf('--');
+  return args.slice(0, end === -1 ? args.length : end);
+}
+
+/** How every result starts. A database or a file of somebody's own doesn't, so a wrong name costs nothing here. */
+const OLD_RESULT = /^\s*\{\s*"format"\s*:\s*\d+\s*,\s*"database"\s*:/;
+
+/**
+ * Deletes what an earlier run wrote to the file of --json, so that no failure can leave it there to be taken
+ * for the new result. Comes before all else, and reads the options loosely, because they can be wrong too.
+ * Returns the real place of the file, if there was one: a link to it has to stay a link.
+ */
+function removeOldResult(args: readonly string[]): string | undefined {
+  const { values: { json, help } } = parseArgs({ args: beforeCommand(args), options: OPTIONS, strict: false });
+  if (help || typeof json !== 'string' || json === '-') return undefined;
+  try {
+    if (!statSync(json, { throwIfNoEntry: false })?.isFile()) return undefined;
+    const file = realpathSync(json);
+    const start = Buffer.alloc(100);
+    const open = openSync(file, 'r');
+    try { readSync(open, start); } finally { closeSync(open); }
+    if (OLD_RESULT.test(start.toString())) rmSync(file);
+    return file;
+  } catch { throw new Error('RowRipple could not check or delete the old file that --json names. Delete it yourself, then try again.'); }
+}
+
 interface Options { readonly db: string | undefined; readonly tables: readonly string[]; readonly json: string | undefined; readonly settle: number; readonly command: readonly string[] }
 
 function optionsIn(args: readonly string[]): Options | 'help' {
   const end = args.indexOf('--');
-  const own = end === -1 ? args : args.slice(0, end);
   let values;
   try {
-    ({ values } = parseArgs({ args: [...own], options: { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }));
+    ({ values } = parseArgs({ args: beforeCommand(args), options: OPTIONS }));
   } catch {
     // Node's message can repeat an address with its password.
     throw new Error('RowRipple does not understand these options. Write the command after --, as in: npx rowripple run -- npm test. For the options: npx rowripple run --help');
@@ -107,25 +137,14 @@ function optionsIn(args: readonly string[]): Options | 'help' {
   return { db: values.db, tables: values.table ?? [], json: values.json, settle: Number(settle), command };
 }
 
-/** Positions of the changes in `now` that `first` does not have. Equal rows are told apart by counting. */
-function newChanges(first: Result, now: Result): number[] {
-  const waiting = new Map<string, number>();
-  const id = (c: Change): string => JSON.stringify([c.table, c.kind, c.before, c.after]);
-  for (const c of first.changes) waiting.set(id(c), (waiting.get(id(c)) ?? 0) + 1);
-  return now.changes.flatMap((c, at) => {
-    const n = waiting.get(id(c)) ?? 0;
-    waiting.set(id(c), n - 1);
-    return n > 0 ? [] : at;
-  });
-}
-
 function hasColour(): boolean {
   return process.stderr.isTTY && !process.env['NO_COLOR'] && process.env['TERM'] !== 'dumb';
 }
 
 interface JsonTarget { write(result: RunResult): Promise<void>; discard(): void }
 
-function prepareJson(target: string, database: Database): JsonTarget {
+/** `known` is the real place of a file that was there at the start. */
+function prepareJson(target: string, known: string | undefined, database: Database): JsonTarget {
   if (target === '-') {
     return {
       write: (result) => new Promise((resolve, reject) => {
@@ -142,9 +161,8 @@ function prepareJson(target: string, database: Database): JsonTarget {
   let draft: string;
   let open: number | undefined;
   try {
-    const known = statSync(target, { throwIfNoEntry: false });
-    if (known && !known.isFile()) throw cannot;
-    file = known ? realpathSync(target) : path.join(realpathSync(path.dirname(target)), path.basename(target));
+    if (statSync(target, { throwIfNoEntry: false })?.isFile() === false) throw cannot;
+    file = known ?? path.join(realpathSync(path.dirname(target)), path.basename(target));
     draft = `${file}.${process.pid}.part`;
   } catch { throw cannot; }
   if (database.kind === 'sqlite' && ['', '-wal', '-shm', '-journal'].some((end) => file === realpathSync(database.file) + end)) {
@@ -177,12 +195,11 @@ const OWN_GROUP = !HAS_TERMINAL && process.platform !== 'win32';
 
 /** `quiet` sends the command's output to standard error, so that it can't mix with our JSON. */
 function start([name = '', ...args]: readonly string[], quiet: boolean): ChildProcess {
-  try { return spawn(name, args, { stdio: ['inherit', quiet ? 2 : 'inherit', 'inherit'], detached: OWN_GROUP }); } catch { throw cannotStart(name); }
+  try { return spawn(name, args, { stdio: ['inherit', quiet ? 2 : 'inherit', 'inherit'], detached: OWN_GROUP }); } catch (e) { throw cannotStart(name, (e as NodeJS.ErrnoException).code); }
 }
 
-const cannotStart = (name: string, code?: string): NotStarted => (code === 'ENOENT'
-  ? new NotStarted(`The command "${printable(name)}" was not found. RowRipple starts it without a shell. For shell syntax use: -- sh -c "..."`, NOT_FOUND)
-  : new NotStarted(`The command "${printable(name)}" could not be started${code ? ` (${code})` : ''}.`, CANNOT_START));
+const cannotStart = (name: string, code?: string): NotStarted =>
+  new NotStarted(whyNotStarted(printable(name), code), code === 'ENOENT' ? NOT_FOUND : CANNOT_START);
 
 /** Stops our own work at once on Ctrl+C, but leaves a running command the time to end by itself. */
 function catchSignals(): {

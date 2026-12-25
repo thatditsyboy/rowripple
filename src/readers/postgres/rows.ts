@@ -18,14 +18,16 @@ export class Clock {
   /** Starts the time of the whole reading. Tables without a time limit are read before that. */
   start(): void { this.#readingEnds = performance.now() + this.#limits.reading; }
 
-  /** The moment by which a table must be done. Throws if no time is left for it. */
-  tableEnds(hasLimit: boolean): number {
-    if (!hasLimit) return Infinity;
+  /** The moment by which a table must be done, and what to say if it isn't. Throws if no time is left for it. */
+  tableEnds(hasLimit: boolean): { at: number; late: Obstacle } {
+    const { table, reading } = this.#limits;
+    const slow = new Obstacle('too-slow', `reading it takes longer than ${table / 1000} seconds`);
+    if (!hasLimit) return { at: Infinity, late: slow };
     const now = performance.now();
-    if (now >= this.#readingEnds) throw new Obstacle('too-slow', `the ${this.#limits.reading / 1000} seconds for one reading were used up by smaller tables`);
-    return Math.min(now + this.#limits.table, this.#readingEnds);
+    if (now >= this.#readingEnds) throw new Obstacle('too-slow', `the ${reading / 1000} seconds for one reading were used up by other tables`);
+    if (now + table <= this.#readingEnds) return { at: now + table, late: slow };
+    return { at: this.#readingEnds, late: new Obstacle('too-slow', `the ${reading / 1000} seconds for one reading ran out before it was read to its end`) };
   }
-  tooSlow(): Obstacle { return new Obstacle('too-slow', `reading it takes longer than ${this.#limits.table / 1000} seconds`); }
 
   /** How long to wait for a lock. All waits of a reading share one limit, so many locked tables can't add up. */
   lockWait(): number { return Math.max(100, this.#limits.locks - this.#waited); }
@@ -43,17 +45,15 @@ export class Room {
   add(row: readonly Value[]): number {
     const size = row.reduce((sum, v) => sum + 32 + (v === null ? 0 : v.length * bytesPerLetter(v)), 64);
     this.#used += size;
-    if (this.#used > this.#limit) throw new TooLarge();
+    if (this.#used > this.#limit) throw this.full();
     return size;
   }
+  full(): Obstacle { return new Obstacle('too-large', `it does not fit in what is left of the ${Math.max(1, Math.round(this.#limit / 1e6))} MB of memory for one reading`); }
   left(): number { return this.#limit - this.#used; }
   mark(): number { return this.#used; }
   release(mark: number): void { this.#used = mark; }
 }
 
-class TooLarge extends Obstacle {
-  constructor() { super('too-large', 'it is too large to hold in memory'); }
-}
 /** The table's storage was replaced behind the reading's fixed view, so what we read may be wrong. */
 class Replaced extends ReadAgain {
   constructor() { super('failed', 'it was emptied, rebuilt or replaced while it was being read'); }
@@ -75,7 +75,7 @@ const BATCH_BYTES = 8_000_000;
 
 /** Reads all rows of one table. Must run inside the reading's transaction. Throws an Obstacle if it can't. */
 export async function readRows(client: LocalClient, source: Source, room: Room, clock: Clock, courtesy: Courtesy, hasTimeLimit: boolean): Promise<Value[][]> {
-  clock.tableEnds(hasTimeLimit); // no time left: don't even ask for the lock
+  let ends = clock.tableEnds(hasTimeLimit); // no time left: don't even ask for the lock
   const start = room.mark();
   let failure: unknown;
   const rows: Value[][] = [];
@@ -83,18 +83,18 @@ export async function readRows(client: LocalClient, source: Source, room: Room, 
   try {
     await courtesy.check([]);
     await openCursor(client, source, clock);
-    const ends = clock.tableEnds(hasTimeLimit);
+    ends = clock.tableEnds(hasTimeLimit);
     // Batches grow or shrink with the width of the rows, so that no single answer gets huge.
     for (let batch = FIRST_BATCH; ;) {
       client.guard.allow(room.left(), LARGEST_ROW);
-      const left = ends - performance.now();
-      if (left <= 0) throw clock.tooSlow();
+      const left = ends.at - performance.now();
+      if (left <= 0) throw ends.late;
       // One message, two answers: the time limit, then the rows. 0 means no limit.
       const answers = await client.query<Value[]>({
-        text: `SET LOCAL statement_timeout = ${ends === Infinity ? 0 : Math.ceil(Math.max(left, SHORTEST_TIMEOUT))}; FETCH ${batch} FROM rowripple_rows`, rowMode: 'array', types: AS_WRITTEN,
+        text: `SET LOCAL statement_timeout = ${ends.at === Infinity ? 0 : Math.ceil(Math.max(left, SHORTEST_TIMEOUT))}; FETCH ${batch} FROM rowripple_rows`, rowMode: 'array', types: AS_WRITTEN,
       }) as unknown as [unknown, pg.QueryArrayResult<Value[]>];
       const answer = answers[1];
-      if (client.guard.exceeded) throw new TooLarge();
+      if (client.guard.exceeded) throw client.guard.exceeded === 'row' ? new Obstacle('too-large', `one of its rows is larger than ${LARGEST_ROW / 1e6} MB`) : room.full();
       if (!comesFrom(answer.fields, source)) throw new Replaced();
       let bytes = 0;
       for (const row of answer.rows) {
@@ -115,8 +115,26 @@ export async function readRows(client: LocalClient, source: Source, room: Room, 
   if (failure === undefined) return rows;
   if (failure instanceof GaveWay) throw failure;
   room.release(start);
-  if (codeOf(failure) === '57014') throw clock.tooSlow();
+  if (codeOf(failure) === '57014') throw ends.late;
   throw asObstacle(failure);
+}
+
+/**
+ * How much room a table takes on disk, for a person. Postgres's own counts of rows can be very old. Asking needs the
+ * table's lock for a moment, so there is no answer if the app is changing the table right now.
+ */
+export async function sizeOnDisk(client: LocalClient, { members }: Source): Promise<string | undefined> {
+  await client.query('SAVEPOINT one_table');
+  let bytes: number | undefined;
+  try {
+    await client.query('SET LOCAL lock_timeout = 100');
+    const { rows } = await client.query<{ bytes: string | null }>('SELECT sum(pg_table_size(oid)) AS bytes FROM unnest($1::oid[]) AS oid', [members]);
+    bytes = Number(rows[0]!.bytes ?? NaN);
+  } catch { /* then the size is left out */ }
+  await leaveTable(client);
+  if (!bytes) return undefined;
+  const [size, unit] = bytes >= 1e9 ? [bytes / 1e9, 'GB'] : [bytes / 1e6, 'MB'];
+  return size < 1 ? 'less than 1 MB on disk' : `about ${size < 10 ? Math.round(size * 10) / 10 : Math.round(size)} ${unit} on disk`;
 }
 
 /**
@@ -169,7 +187,7 @@ function asObstacle(e: unknown): Obstacle {
   if (code === '42P01' || code === '42703' || code === '3F000') return new Replaced();
   if (code === '55P03') return new Obstacle('locked', 'another program kept it locked');
   // Postgres can't send a value that needs more than 1 GB as text.
-  if (code === 'XX000' && /^(MemoryContext|palloc|repalloc)/.test((e as pg.DatabaseError).routine ?? '')) return new TooLarge();
+  if (code === 'XX000' && /^(MemoryContext|palloc|repalloc)/.test((e as pg.DatabaseError).routine ?? '')) return new Obstacle('too-large', 'one of its values is too large for Postgres to send');
   // An SQL_ASCII database can hold bytes that are no text. Postgres then refuses to send them.
   if (code === '22021') return new Obstacle('unsupported', 'it holds text in an unknown encoding');
   // Both cases share one code; only the place in Postgres that raised it tells them apart.

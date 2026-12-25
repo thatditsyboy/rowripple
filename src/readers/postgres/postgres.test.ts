@@ -232,7 +232,7 @@ withDatabase('a table past the memory limit is named with its rough size, and sm
   const reader = await openPostgres(db.target, { ...LIMITS, memory: 100_000 });
   const r = await reader.read();
   await reader.close();
-  assert.deepEqual([r.notChecked.map((n) => [n.table.name, n.code, n.roughRows]), r.tables.map((t) => t.table.name)], [[['big', 'too-large', 5000]], ['small']]);
+  assert.deepEqual([why(r), r.tables.map((t) => t.table.name)], [{ 'public.big': 'too-large' }, ['small']]);
   assert.equal((await read(db.target)).tables[0]!.rows.length, 5000);
 });
 
@@ -415,6 +415,7 @@ withDatabase('one huge value, or a sudden run of wide rows, gives up that table 
 withDatabase('one row has its own limit, far below that of a reading', "CREATE TABLE big(b bytea); INSERT INTO big VALUES (decode(repeat('ab', 26000000), 'hex')); CREATE TABLE fits(b bytea); INSERT INTO fits VALUES (decode(repeat('ab', 10000000), 'hex'))", async (db) => {
   const r = await read(db.target);
   assert.deepEqual([why(r), r.tables.map((t) => [t.table.name, t.rows[0]![0]!.length])], [{ 'public.big': 'too-large' }, [['fits', 20_000_002]]]);
+  assert.match(r.notChecked[0]!.reason, /^one of its rows is larger than 50 MB \(/);
 });
 
 test('the guard drops rows past the limit and nothing else, however the bytes are cut', () => {
@@ -430,9 +431,9 @@ test('the guard drops rows past the limit and nothing else, however the bytes ar
   };
   const expected = (keep: (i: number) => boolean) => Buffer.concat(kinds.filter((_, i) => keep(i)).map(([k, n]) => message(k, n)));
   for (let cut = 1; cut <= all.length; cut++) {
-    assert.deepEqual(run(cut, 31, 10), { left: all, exceeded: false }, `cut ${cut}`);
-    assert.deepEqual(run(cut, 20, 10), { left: expected((i) => i !== 5 && i !== 6), exceeded: true }, `cut ${cut}`);
-    assert.deepEqual(run(cut, 100, 9), { left: expected((i) => !(kinds[i]![0] === 'D')), exceeded: true }, `cut ${cut}`);
+    assert.deepEqual(run(cut, 31, 10), { left: all, exceeded: null }, `cut ${cut}`);
+    assert.deepEqual(run(cut, 20, 10), { left: expected((i) => i !== 5 && i !== 6), exceeded: 'total' }, `cut ${cut}`);
+    assert.deepEqual(run(cut, 100, 9), { left: expected((i) => !(kinds[i]![0] === 'D')), exceeded: 'row' }, `cut ${cut}`);
   }
 });
 
@@ -499,7 +500,8 @@ const rowsOf = (r: Reading) => r.tables.map((t) => [t.table.name, t.rows.length]
 
 withDatabase('a table that takes too long is named with its rough size, unless the user asked for it', `${MANY}; ANALYZE a_big`, async (db) => {
   const r = await readWith(db, { table: 20 });
-  assert.deepEqual(r.notChecked, [{ table: { schema: 'public', name: 'a_big' }, code: 'too-slow', reason: 'reading it takes longer than 0.02 seconds', roughRows: 600000 }]);
+  assert.match(r.notChecked[0]!.reason, /^reading it takes longer than 0\.02 seconds \(about \d\d MB on disk\); start RowRipple with --table a_big to give it all the time it needs$/);
+  assert.deepEqual(why(r), { 'public.a_big': 'too-slow' });
   assert.deepEqual(rowsOf(r), [['m_small', 1], ['z_small', 1]]);
   assert.deepEqual(rowsOf(await readWith(db, { table: 20 }, ['a_big'])), [['a_big', 600000], ['m_small', 1], ['z_small', 1]]);
 });
@@ -508,9 +510,9 @@ withDatabase('one large table does not use up the time of the small ones, even i
   await db.sql.query('SELECT pg_stat_force_next_flush()').catch(() => {}); // Postgres 15 and newer
   const r = await readWith(db, { reading: 100, table: 60_000 });
   assert.deepEqual([rowsOf(r), why(r)], [[['m_small', 1], ['z_small', 1]], { 'public.a_big': 'too-slow' }]);
-  assert.equal(r.notChecked[0]!.roughRows, 600000);
+  assert.match(r.notChecked[0]!.reason, /^the 0\.1 seconds for one reading ran out before it was read to its end \(/, 'it was not given its own 60 seconds');
   const none = await readWith(db, { reading: 0 }, ['a_big']);
-  assert.deepEqual([rowsOf(none), none.notChecked.map((n) => n.reason)], [[['a_big', 600000]], Array(2).fill('the 0 seconds for one reading were used up by smaller tables')]);
+  assert.deepEqual([rowsOf(none), none.notChecked.map((n) => n.reason.split(' (')[0])], [[['a_big', 600000]], Array(2).fill('the 0 seconds for one reading were used up by other tables')]);
 });
 
 withDatabase('asking for a table never makes the app wait longer for its lock, and many locks do not add up', Array.from({ length: 8 }, (_, i) => `CREATE TABLE t${i}(id int)`).join(';'), async (db) => {
@@ -522,13 +524,24 @@ withDatabase('asking for a table never makes the app wait longer for its lock, a
   await db.sql.query('ROLLBACK');
 });
 
+withDatabase('the size of a table is what it takes now, not what Postgres once noted', `CREATE TABLE "it's; big"(id int, v text) WITH (autovacuum_enabled = off)`, async (db) => {
+  await db.sql.query(`VACUUM ANALYZE "it's; big"`); // Postgres now notes: 0 rows
+  await db.sql.query(`INSERT INTO "it's; big" SELECT i, 'row ' || i FROM generate_series(1, 300000) i`);
+  const slow = async () => (await readWith(db, { reading: 0 })).notChecked[0]!;
+  assert.match((await slow()).reason, /\(about 1\d MB on disk\); start RowRipple with --table and its name to/);
+  assert.equal('roughRows' in await slow(), false);
+  await db.sql.query(`BEGIN; LOCK TABLE "it's; big" IN ACCESS EXCLUSIVE MODE`);
+  assert.doesNotMatch((await slow()).reason, /disk/, 'nobody waits for the app only to show a size');
+  await db.sql.query('ROLLBACK');
+});
+
 withDatabase('the memory limit counts what a text really takes', "CREATE TABLE plain(v text); INSERT INTO plain SELECT repeat('x', 1000) FROM generate_series(1, 1000); CREATE TABLE smile(v text); INSERT INTO smile SELECT repeat('x', 999) || '😀' FROM generate_series(1, 1000)", async (db) => {
   assert.deepEqual(why(await readWith(db, { memory: 2_800_000 })), { 'public.smile': 'too-large' });
   assert.deepEqual(why(await readWith(db, { memory: 3_400_000 })), {});
 });
 
-withDatabase('the rough size of a partitioned table is that of its parts', 'CREATE TABLE p(id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (1000); CREATE TABLE p2 PARTITION OF p DEFAULT; INSERT INTO p SELECT generate_series(1, 3000); ANALYZE p1; ANALYZE p2', async (db) => {
-  assert.equal((await readWith(db, { memory: 1000 })).notChecked[0]!.roughRows, 3000);
+withDatabase('the size of a partitioned table is that of its parts', 'CREATE TABLE p(id int) PARTITION BY RANGE (id); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (1000); CREATE TABLE p2 PARTITION OF p DEFAULT; INSERT INTO p SELECT generate_series(1, 3000); ANALYZE p1; ANALYZE p2', async (db) => {
+  assert.match((await readWith(db, { memory: 1000 })).notChecked[0]!.reason, /^it does not fit in what is left of the 1 MB of memory for one reading \(less than 1 MB on disk\)$/);
 });
 
 withDatabase('a migration does not wait until a large table is read, and the reading then shows its outcome', MANY, async (db) => {

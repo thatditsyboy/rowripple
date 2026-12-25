@@ -17,6 +17,9 @@ class FileObstacle extends Error {
   constructor(code: NotCheckedCode, message: string, nextStep?: string) { super(message); this.code = code; this.nextStep = nextStep; }
 }
 
+/** Files stay for several reasons that can't be told apart: a crash, a program made to leave them, or our own reading. */
+const KEEP = "SQLite made them for this database and they can hold its latest changes, so don't delete them.";
+
 /** What an earlier look found. It gives names to the tables of a file that can't be read now. */
 interface Known { readonly tables: readonly TableRef[]; readonly views: readonly TableRef[]; readonly links: readonly Link[] }
 
@@ -60,12 +63,12 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
       const notes: string[] = [];
       const wal = version(`${file}-wal`);
       if (way === 'joined' && wal !== lastWal && await isAbandoned(file)) {
-        notes.push(`The app has closed the database, but ${[...sideFiles(file).keys()].join(' and ')} stayed beside it. This can happen when the app closes during a reading. Nothing is lost: SQLite tidies up when the app next opens and closes the database.`);
+        notes.push(`${[...sideFiles(file).keys()].join(' and ')} were still beside the database at the end of this reading, although no program seemed to be using it. ${KEEP}`);
       }
       lastWal = wal;
       const now = sideFiles(file);
       const left = [...created].filter(([name, id]) => now.get(name) === id).map(([name]) => name);
-      if (left.length > 0) notes.push(`${left.join(' and ')} appeared beside the database during the reading and may come from it. Nothing is lost: SQLite tidies up when the app next opens and closes the database.`);
+      if (left.length > 0) notes.push(`${left.join(' and ')} appeared beside the database during the reading and may come from it. ${KEEP}`);
       try { return finish(look.value, look.db, notes); } finally { look.db.close(); }
     }
   }
@@ -78,24 +81,35 @@ export async function openSqlite(database: SqliteDatabase, memoryLimit = MEMORY_
     if (e.code !== 'locked') throw sentence(e);
   }
 
+  const read = async (options: ReadOptions): Promise<Reading> => {
+    try {
+      return await inOneView((db) => copyAll(db, options, new Room(memoryLimit), measured), (copied, db, notes) => {
+        known = copied.known;
+        return convert(copied, db, new Room(memoryLimit), notes);
+      });
+    } catch (e) {
+      if (!(e instanceof FileObstacle)) throw e;
+      if (!known) throw sentence(e);
+      return nothingRead(known, e, options);
+    }
+  };
+  const running = new Set<Promise<Reading>>();
+
   return {
     async read(options = {}) {
-      try {
-        return await inOneView((db) => copyAll(db, options, new Room(memoryLimit), measured), (copied, db, notes) => {
-          known = copied.known;
-          return convert(copied, db, new Room(memoryLimit), notes);
-        });
-      } catch (e) {
-        if (!(e instanceof FileObstacle)) throw e;
-        if (!known) throw sentence(e);
-        return nothingRead(known, e, options);
-      }
+      const reading = read(options);
+      running.add(reading);
+      try { return await reading; } finally { running.delete(reading); }
     },
     async openSignal() {
       // Looks at names only, so there is nothing to keep open.
       return { look: async () => activity(locate(database.file)), close: async () => {} };
     },
-    async close() { closed = true; },
+    async close() {
+      closed = true;
+      // An unfinished reading could open the file once more, and on Windows that stops the app from replacing it.
+      await Promise.allSettled(running);
+    },
   };
 }
 

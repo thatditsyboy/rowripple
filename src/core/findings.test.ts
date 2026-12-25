@@ -15,8 +15,11 @@ const findIn = (result: Result) => findSameRowAddedTwice(result, new Set());
 const added = (table: string, key: readonly string[], rows: readonly Row[]): Change[] => rows.map((after) => ({
   table: t(table), kind: 'added', key: key.length === 0 ? null : Object.fromEntries(key.map((k) => [k, after[k]!])), before: null, after,
 }));
-const find = (changes: readonly Change[], links: readonly Link[] = []) => {
-  const result: Result = { ...shopResult, checked: [...new Set(changes.map((c) => c.table.name))].map((n) => ({ table: t(n), rowsBefore: 0, rowsAfter: 0 })), notChecked: [], changes, links, findings: [] };
+const ms = (time: string): number => Date.parse(time);
+/** The two readings of the action, unless a test says otherwise. */
+const ACTION = { from: ms('2026-12-25T09:59:00Z'), to: ms('2026-12-25T10:02:00Z') };
+const find = (changes: readonly Change[], links: readonly Link[] = [], action = ACTION) => {
+  const result: Result = { ...shopResult, ...action, checked: [...new Set(changes.map((c) => c.table.name))].map((n) => ({ table: t(n), rowsBefore: 0, rowsAfter: 0 })), notChecked: [], changes, links, findings: [] };
   const findings = findIn(result);
   assert.deepEqual(problems({ ...result, findings }, []).filter((p) => p.includes('finding')), []);
   return findings;
@@ -36,7 +39,7 @@ const doubles: [string, string, string[], Row[], string][] = [
   ['order lines', 'order_items', ['id'], [{ id: '7', order_id: '42', product_id: '8', quantity: '1' }, { id: '8', order_id: '42', product_id: '8', quantity: '1' }], 'id'],
   ['a like', 'likes', ['id'], [{ id: UUID[0], user_id: '5', post_id: '9', created_at: NOW }, { id: UUID[1], user_id: '5', post_id: '9', created_at: SOON }], 'id and created_at'],
   ['a key named after its table', 'shop_deliveries', ['delivery_id'], [{ delivery_id: '7', order_id: '42' }, { delivery_id: '8', order_id: '42' }], 'delivery_id'],
-  ['camel case names', 'OrderLine', ['orderLineId'], [{ orderLineId: '7', orderId: '42', createdAt: '1766640000100' }, { orderLineId: '8', orderId: '42', createdAt: '1766640000300' }], 'orderLineId and createdAt'],
+  ['camel case names', 'OrderLine', ['orderLineId'], [{ orderLineId: '7', orderId: '42', createdAt: '1798192800100' }, { orderLineId: '8', orderId: '42', createdAt: '1798192800300' }], 'orderLineId and createdAt'],
   ['tenant and id as the key', 'emails', ['tenant', 'id'], [{ tenant: 'a', id: '1', to: 'x' }, { tenant: 'a', id: '2', to: 'x' }], 'id'],
   ['id and time as the key', 'emails', ['id', 'made_at'], [{ id: '1', made_at: NOW, to: 'x' }, { id: '2', made_at: SOON, to: 'x' }], 'id and made_at'],
   ['a second generated id', 'emails', ['id'], [{ id: '1', uuid: UUID[0], to: 'x' }, { id: '2', uuid: UUID[1], to: 'x' }], 'id and uuid'],
@@ -77,47 +80,106 @@ for (const [name, table, key, rows, links] of lookalikes) {
   test(`silent: ${name}`, () => assert.deepEqual(messages(table, key, rows, links), []));
 }
 
+/** True if two rows that differ only in this time are found. */
+const mayDiffer = (a: string, b: string, column = 'sent_at', action = ACTION): boolean =>
+  find(added('emails', ['id'], [{ id: '1', to: 'x', [column]: a }, { id: '2', to: 'x', [column]: b }]), [], action).length === 1;
+
 const times: [string, string, string, boolean][] = [
-  ['just under 5 seconds', '2026-12-25 10:00:00.000001+00', '2026-12-25 10:00:05+00', true],
-  ['exactly 5 seconds', '2026-12-25 10:00:00+00', '2026-12-25 10:00:05+00', false],
-  ['the later one first', '2026-12-25 10:00:03+00', '2026-12-25 10:00:00+00', true],
-  ['across midnight and new year', '2026-12-31 23:59:58.5', '2027-01-01 00:00:01', true],
-  ['one moment in two zones', '2026-12-25T23:59:59+05:30', '2026-12-25T18:30:01Z', true],
-  ['the same clock time in two zones', '2026-12-25 10:00:00+01', '2026-12-25 10:00:01+02', false],
-  ['west of Greenwich, no colon', '2026-12-25 05:00:00-0500', '2026-12-25 10:00:01Z', true],
-  ['one without a zone', '2026-12-25 10:00:00', '2026-12-25 10:00:01+00', false],
-  ['unix seconds', '1766640000', '1766640004', true],
-  ['unix seconds, too far', '1766640000', '1766640005', false],
-  ['unix seconds with a fraction', '1766640000.9', '1766640001.1', true],
-  ['unix milliseconds', '1766640000000', '1766640004999', true],
-  ['unix milliseconds, too far', '1766640000000', '1766640005000', false],
-  ['one moment in seconds and in milliseconds', '1766640000', '1766640000000', true],
+  ['made during the action', '2026-12-25 10:00:01+00', '2026-12-25 10:00:03.5+00', true],
+  ['far apart, but both during the action', '2026-12-25 09:59:01+00', '2026-12-25 10:01:48+00', true],
+  ['the later one first', '2026-12-25 10:00:23+00', '2026-12-25 10:00:01+00', true],
+  ['just before the first reading, in a transaction that was still open', '2026-12-25 09:58:51+00', '2026-12-25 10:00:01+00', true],
+  ['one from well before the action', '2026-12-25 09:58:49+00', '2026-12-25 10:00:01+00', false],
+  ['one from well after it', '2026-12-25 10:00:01+00', '2026-12-25 10:02:11+00', false],
+  ['appointments a few seconds apart, on another day', '2026-12-27 10:00:01+00', '2026-12-27 10:00:03+00', false],
+  ['whole minutes, which people choose', '2026-12-25 10:00:00+00', '2026-12-25 10:01:00+00', false],
+  ['one whole minute', '2026-12-25 10:00:00+00', '2026-12-25 10:00:07+00', false],
+  ['one moment in two zones', '2026-12-25T15:30:01+05:30', '2026-12-25T10:00:02Z', true],
+  ['the same clock time in two zones', '2026-12-25 10:00:01+00', '2026-12-25 10:00:02+01', false],
+  ['west of Greenwich, no colon', '2026-12-25 05:00:01-0500', '2026-12-25 10:00:02Z', true],
+  ['no zone, UTC', '2026-12-25 10:00:01', '2026-12-25 10:00:24', true],
+  ['no zone, half an hour off', '2026-12-25 15:30:01.12', '2026-12-25 15:30:24.9', true],
+  ['no zone, Nepal', '2026-12-25 15:45:01', '2026-12-25 15:45:24', true],
+  ['no zone, across midnight', '2026-12-25 23:59:58', '2026-12-26 00:00:01', true],
+  ['no zone, two different clocks', '2026-12-25 10:00:01', '2026-12-25 11:00:24', false],
+  ['a named zone is taken at its word', '2026-12-25 13:00:01+00', '2026-12-25 13:00:03+00', false],
+  ['no zone, no such clock', '2026-12-25 10:20:01', '2026-12-25 10:20:03', false],
+  ['no zone, another day', '2026-12-27 10:00:01', '2026-12-27 10:00:03', false],
+  ['unix seconds', '1798192801', '1798192844', true],
+  ['unix seconds with a fraction', '1798192800.9', '1798192844.1', true],
+  ['unix milliseconds', '1798192801000', '1798192844999', true],
+  ['unix seconds of another day', '1798092801', '1798092803', false],
   ['two dates', '2026-12-25', '2026-12-26', false],
-  ['times without a date', '10:00:00', '10:00:01', false],
+  ['times without a date', '10:00:01', '10:00:02', false],
   ['no seconds', '2026-12-25 10:00', '2026-12-25 10:01', false],
   ['infinity', 'infinity', '-infinity', false],
 ];
-for (const [name, a, b, near] of times) {
-  test(`times: ${name}`, () => assert.equal(messages('emails', ['id'], [{ id: '1', to: 'x', sent_at: a }, { id: '2', to: 'x', sent_at: b }]).length, near ? 1 : 0));
-}
+for (const [name, a, b, may] of times) test(`times: ${name}`, () => assert.equal(mayDiffer(a, b), may));
 
 test('a large number is a time only in a column named like one', () => {
-  for (const [column, count] of [['updatedAt', 1], ['timestamp', 1], ['phone', 0], ['candidate', 0], ['created_by', 0]] as const) {
-    assert.equal(messages('emails', ['id'], [{ id: '1', to: 'x', [column]: '1766640000' }, { id: '2', to: 'x', [column]: '1766640001' }]).length, count, column);
+  for (const [column, may] of [['updatedAt', true], ['timestamp', true], ['phone', false], ['candidate', false], ['created_by', false]] as const) {
+    assert.equal(mayDiffer('1798192801', '1798192803', column), may, column);
   }
 });
 
-test('every time column has to be near', () => {
-  const row = (id: string, sent: string, due: string): Row => ({ id, to: 'x', sent, due });
-  assert.equal(messages('emails', ['id'], [row('1', NOW, '2026-12-26 10:00:00+00'), row('2', SOON, '2026-12-26 10:00:01+00')]).length, 1);
-  assert.equal(messages('emails', ['id'], [row('1', NOW, '2026-12-26 10:00:00+00'), row('2', SOON, '2026-12-27 10:00:00+00')]).length, 0);
+const made = (id: number, at: string, more: Row = {}): Row => ({ id: `${id}`, to: 'x', at: `2026-12-25 10:${at}+00`, ...more });
+const LONG = { from: ms('2026-12-25T10:00:00Z'), to: ms('2026-12-25T10:59:00Z') };
+const during = (rows: Row[], action = LONG): number[][] => find(added('emails', ['id'], rows), [], action).map((f) => [...f.changes]);
+
+test('a time that is not from this action has to be equal, or computed from one that is', () => {
+  const pair = (a: string, b: string): number => during([made(1, '10:01.2', { due: a }), made(2, '10:24.7', { due: b })]).length;
+  assert.equal(pair('2027-01-08 10:10:01.201+00', '2027-01-08 10:10:24.7+00'), 1, 'both 14 days later');
+  assert.equal(pair('2027-01-08 09:05:00+00', '2027-01-08 09:05:00+00'), 1, 'the same appointment');
+  const both = (id: number, at: string, expires: string): Row => made(id, at, { due: '2027-01-08 09:05:00+00', expires });
+  assert.equal(during([both(1, '10:01', '2027-01-08 10:10:01+00'), both(2, '10:24', '2027-01-08 10:10:24+00')]).length, 1, 'one appointment, and two computed times');
+  assert.equal(pair('2025-11-03 14:23:45+00', '2025-11-03 14:23:45+00'), 1, 'copied from one place');
+  assert.equal(pair('2027-01-08 09:00:00+00', '2027-01-08 09:05:00+00'), 0, 'two appointments');
+  assert.equal(pair('2027-01-08 09:00:01+00', '2027-01-08 09:00:03+00'), 0, 'two moments that have nothing to do with the action');
+  // Two appointments that are as far apart as the clicks that made them.
+  assert.equal(during([made(1, '10:01', { due: '2027-01-08 09:00:00+00' }), made(2, '11:03', { due: '2027-01-08 09:01:00+00' })]).length, 0);
 });
 
-test('three equal rows are one finding, and a late fourth is left out', () => {
-  const at = (id: string, second: string): Row => ({ id, to: 'x', at: `2026-12-25 10:00:${second}+00` });
-  const [only, ...rest] = find(added('emails', ['id'], [at('4', '30'), at('1', '00'), at('2', '01'), at('3', '02')]));
-  assert.deepEqual([only!.changes, rest], [[1, 2, 3], []]);
-  assert.match(only!.message, /got 3 rows/);
+test('rows that come like clockwork are a job, not a double', () => {
+  const rows = (...at: string[]): Row[] => at.map((a, i) => made(i, a));
+  assert.deepEqual(during(rows('10:01', '11:01.4')), [], 'a minute apart');
+  assert.deepEqual(during(rows('10:01', '15:00.6', '20:01')), [], 'every five minutes');
+  assert.deepEqual(during(rows('10:01', '10:11', '10:21.3')), [], 'every ten seconds');
+  assert.deepEqual(during(rows('10:01', '10:11')), [[0, 1]], 'two can not show a rhythm');
+  assert.deepEqual(during(rows('10:01', '10:02', '10:03')), [[0, 1, 2]], 'quick retries');
+  assert.deepEqual(during(rows('10:01', '10:13', '10:58')), [[0, 1, 2]], 'no rhythm');
+});
+
+/** Ids and texts are made up. The seconds between two saves are those of a real app whose form can save an expense twice. */
+const spliit: [string, number, string, string][] = [
+  ...[1.2, 4.1, 4.1, 4.7, 5.4, 5.7, 8.2].map((gap, i): [string, number, string, string] => ['lost reply, "-" or "_" in the ids', gap, ['tR4k-w_Zp9QmX2vB7nLcY', 'Hq7_dK2sVx-8LmPz3RwTn'][i % 2]!, 'aZ3xK9_mPq-T5vWc8RyBn']),
+  ['lost reply', 3.3, 'k4TzQ8mWx2VbN7rLp5HcD', 'Yp6RsK3nZt9GwX4vJq2Mb'], ['lost reply', 20.5, 'Vb8NqT5xLm2KzR7wPc4Hd', 'j3XkW9pZs6TnQ4rMv8GyB'], ['slow next page', 4.3, 'eB7iKz4ZtX9jTw2wHM5ay', 'Ek3Q5ojvR8xB2UwX6YfNb'],
+];
+test('an expense saved twice is found in all ten recorded cases', () => {
+  assert.equal(spliit.length, 10);
+  for (const [name, gap, first, second] of spliit) {
+    const expense = (id: string, after: number): Row => ({ id, groupId: 'pT5vX2kZq8NwR7mLc4HbY', title: 'Boat trip', amount: '4200', expenseDate: '2026-12-25', notes: null, isReimbursement: 'f', createdAt: new Date(ms('2026-12-25T10:00:05.99Z') + after * 1000).toISOString().slice(0, -1).replace('T', ' ') });
+    const activity = { ...expense(UUID[0], 0), groupId: 'g' };
+    const found = find([...added('Expense', ['id'], [expense(first, 0), expense(second, gap)]), ...added('Activity', ['id'], [activity, { ...activity, id: UUID[1] }]),
+      ...added('ExpensePaidFor', ['expenseId', 'participantId'], [first, second].map((expenseId) => ({ expenseId, participantId: 'p1', shares: '100' })))]);
+    assert.deepEqual(found.map((f) => [f.changes, f.message]), [[[0, 1], 'Look here: Expense got 2 rows that differ only in id and createdAt. This may be intended.']], `${name}, ${gap} s`);
+  }
+});
+
+const same = (a: string, b: string): boolean => messages('items', ['id'], [{ id: a, to: 'x' }, { id: b, to: 'x' }]).length === 1;
+test('the ids that apps make up may differ', () => {
+  const ids: Record<string, [string, string]> = {
+    nanoid: ['gT8g0-v-osbDJ5QP78KKi', 'V1StGXR8_Z5jdHi6B-myT'], 'nanoid with few digits': ['Kdpwq_zvm4hxTgn-rlJsu', 'Zbnwe_rtk7ygPvm-xcHdo'], 'nanoid of 12': ['x7Kq-2mZ9pR4', 'b3T_w8Nc5Vy1'], 'nanoid of 32': ['x7Kq-2mZ9pR4b3T_w8Nc5Vy1Lk6Hs0Jd', 'q2Wm8_nX5cR7tY-4vB9kZ3pL6hG1sD0f'],
+    cuid: ['cm5k2x9qw0000v8l4h7r1t3ye', 'cm5k2x9qx0001v8l4d2n6b8zu'], cuid2: ['tz4a98xxat96iws9zmbrgj3a', 'pfh0haxfpzowht3oi213cqos'], ULID: ['01JFYX3V9T8Q2W5E7R4T6Y8V1A', '01JFYX3V9T8Q2W5E7R4T6Y8V1B'],
+    KSUID: ['2r5Fk8LmQxW9tZc3VbN7yHsJ4Kd', '2r5Fk9TnRyX2uAd4WcP8zJtK5Le'], ObjectId: ['676bd9a1c3f4e5a6b7c8d9e0', '676bd9a2c3f4e5a6b7c8d9e1'], Snowflake: ['1321450982374502400', '1321450982374502401'],
+    'UUID without dashes': ['3f2504e04f8941d39a0c0305e82c3301', '7c9e6679742540de944be07fc1f90ae7'], 'a prefix': ['cus_N4ffrF8eUf2V2h', 'cus_P7kzQ3mWt9Xb5r'], 'a long prefix': ['customer_x7kqm2zprt', 'customer_b3twn8ncvy'], 'two prefixes': ['sk_live_N4ffrF8eUf2V2h', 'sk_live_P7kzQ3mWt9Xb5r'],
+  };
+  for (const [name, [a, b]] of Object.entries(ids)) assert.ok(same(a, b), name);
+});
+
+test('words, slugs and codes are not taken for made up ids', () => {
+  const names = ['blue-shirt-2', 'iphone-15-pro-max-256gb', 'a4-paper-80gsm-x2', 'a4-paper-80gsm-x2-500pcs-b2b', 'h264-1080p-x265', 'h264-1080p-x265-video', 'SKU-A12-B34-C56', 'SKU-A12-B34-C56-D78', 'OrderConfirmation2024', 'orderconfirmation2024',
+    'intro-to-postgres-17', 'covid19-vaccine-b12', 'plan_pro_monthly_2024', 'role_superadmin2', 'INV-2026-000123', 'ubuntu-22-04-arm64', 'win32-x64-node22', 'GB29NWBK60161331926819', '978-3-16-148410-0', 'newDashboardForAdmins', 'admin', 'en-US', 'x7Kq2', 'tR4k w_Zp9 QmX2vB7nLc'];
+  for (const name of names) assert.ok(!same(name, name.replace(/.$/, 'q')), name);
 });
 
 test('two pairs in one table are two findings, each row in one of them', () => {

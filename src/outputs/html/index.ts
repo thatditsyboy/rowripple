@@ -24,7 +24,8 @@ const list = (items: readonly string[]): string => (items.length < 2 ? items.joi
 const HIDDEN = '<span class="hidden">hidden</span>';
 const KINDS = { added: '+ added', changed: '~ changed', removed: '- removed' } as const;
 
-interface Group { readonly table: SavedTable; readonly rows: readonly SavedRow[]; readonly background: boolean; readonly pointsTo: readonly SavedTable[]; readonly pointedBy: number }
+interface Group { readonly table: SavedTable; readonly rows: readonly SavedRow[]; readonly background: boolean; /** Every declared link from here to a changed table, also to itself. */
+  readonly pointsTo: readonly { readonly table: SavedTable; readonly links: number }[]; readonly pointedBy: number }
 
 /**
  * One file for somebody who has never heard of RowRipple. It loads nothing and runs nothing.
@@ -92,7 +93,7 @@ const rowsIn = (groups: readonly Group[]): number => groups.reduce((n, g) => n +
 
 function tableHtml({ table, rows, pointsTo, pointedBy }: Group, id: string, link: (t: SavedTable) => string): string {
   const kinds = (['added', 'changed', 'removed'] as const).map((kind) => ({ kind, n: rows.filter((r) => r.kind === kind).length })).filter(({ n }) => n > 0);
-  const relation = [pointsTo.length > 0 ? `refers to ${list(pointsTo.map(link))}` : '', pointedBy > 0 ? `${count(pointedBy, 'other table')} here ${pointedBy === 1 ? 'refers' : 'refer'} to it` : ''].filter(Boolean).join('; ');
+  const relation = [pointsTo.length > 0 ? `refers to ${list(pointsTo.map((to) => `${link(to.table)}${to.links === 1 ? '' : ` (${to.links} links)`}`))}` : '', pointedBy > 0 ? `${count(pointedBy, 'other table')} here ${pointedBy === 1 ? 'refers' : 'refer'} to it` : ''].filter(Boolean).join('; ');
   const late = rows.filter((r) => r.late).length;
   const entries = mergeAlike(rows);
   const cut = entries.slice(MOST_ROWS).reduce((n, e) => n + e.length, 0);
@@ -186,8 +187,9 @@ function groupRows({ rows, links }: SavedResult): Group[] {
     const next = last ? waiting.findIndex((w) => last.from.has(w.id) || last.to.has(w.id)) : 0;
     order.push(...waiting.splice(next, 1));
   }
-  return order.map(({ id, from, to }) => {
+  return order.map(({ id, from }) => {
     const own = rows.filter((r) => idOf(r.table) === id);
-    return { table: tables.get(id)!, rows: own, background: own[0]!.background, pointedBy: from.size, pointsTo: [...to].map((t) => tables.get(t)!) };
+    const targets = Map.groupBy(links.filter((l) => idOf(l.from) === id), (l) => idOf(l.to));
+    return { table: tables.get(id)!, rows: own, background: own[0]!.background, pointedBy: from.size, pointsTo: [...targets].map(([to, all]) => ({ table: tables.get(to)!, links: all.length })) };
   }).sort((a, b) => Number(a.background) - Number(b.background));
 }

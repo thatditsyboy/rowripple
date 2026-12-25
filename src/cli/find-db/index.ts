@@ -33,8 +33,8 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   const hidden = copies > 0 ? `Not offered: ${copies} test, shadow or replica ${copies === 1 ? 'database' : 'databases'}. Use --db for those.\n` : '';
   if (candidates.length === 1) {
     const found = `${notes}${hidden}Found in ${first.source}: ${first.label}.`;
-    return first.doubt === undefined ? { kind: 'confirm', question: `${found} Read it? [Y/n] `, enterIsYes: true }
-      : { kind: 'confirm', question: `${found}\n${first.doubt}\nRead it anyway? [y/N] `, enterIsYes: false };
+    return first.doubt === undefined ? { kind: 'confirm', question: `${found} Read this database? [Y/n] `, enterIsYes: true }
+      : { kind: 'confirm', question: `${found}\n${first.doubt}\nRead this database anyway? [y/N] `, enterIsYes: false };
   }
   const list = shown.map((c, i) => `  ${i + 1}. ${c.label} (${c.source})\n${c.doubt === undefined ? '' : `     ${c.doubt}\n`}`).join('');
   const more = candidates.length > shown.length ? `  ${candidates.length - shown.length} more are not shown. Use --db for those.\n` : '';

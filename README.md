@@ -21,7 +21,7 @@ Start an app that uses Postgres on your computer. Then, in its folder:
 npx rowripple
 ```
 
-It looks for the database address in `DATABASE_URL` and your `.env` files, and asks before it reads. When the page in your browser says "Ready", click something in your app. The changed rows appear there. Press "Start next action" before the next click.
+It looks for the database address in `DATABASE_URL` and your `.env` files, and asks before it reads. When the page in your browser says "Ready", click something in your app. RowRipple compares a reading of the database from before the click with one from after it, and shows the rows that changed. Press "Start next action" before the next click.
 
 For a SQLite file, name it:
 
@@ -73,27 +73,27 @@ npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test
 <details>
 <summary>More limits</summary>
 
+- "Look here" appears when rows added to one table are the same except for an id the app made up and times from this action. If it doesn't appear, there can still be a double, for example in log tables or with unusual ids, so look at the rows too.
 - RowRipple has been tested only on a Mac and with Postgres 17. Windows, Linux, other versions of Postgres and connection poolers such as PgBouncer are untested. Give it the address of Postgres itself, not of a pooler.
-- A column that is added or dropped between the readings is not compared. A table that is renamed or replaced shows as all its old rows removed and all its new rows added. A note names both.
+- A column that is added or dropped between the readings is not compared, and a note names it. A renamed table shows as all its old rows removed and all its new rows added. If a table is replaced by one with the same columns, their rows are compared one by one, without a note. Only if no column is the same are all rows shown as removed and added.
 - In a table without a primary key, an edited row shows as one removed and one added.
 - Only rows are compared. Counters (sequences), indexes, triggers, other structure and Postgres large objects are not.
-- RowRipple logs in for each reading. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
+- RowRipple logs in for each reading, and its own queries appear in the query log of your Postgres, if you keep one. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
 - Postgres money values are always shown like $12.34, whatever currency your database uses.
 - An app can attach a second SQLite file to its first one. RowRipple sees only the file you name, and can't notice the other.
-- While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked".
-- RowRipple keeps what it reads in memory. A database with several hundred megabytes of text can need about 1 GB.
-- A very unusual SQLite file can keep RowRipple so busy that Ctrl+C does nothing. Close the terminal window then.
+- While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked". RowRipple steps aside when a Postgres migration needs a table, but the migration can wait a moment.
+- RowRipple keeps what it reads in memory. A database with several hundred megabytes of text can need about 1 GB. A very unusual SQLite file can keep RowRipple so busy that Ctrl+C does nothing. Close the terminal window then.
 
 </details>
 
 ## Other ways to do this
 
-- **Query logs** show every statement, in order. RowRipple shows only which rows ended up different.
+- **Query logs** can show each statement as it runs. RowRipple shows only which rows ended up different.
 - **A script from an AI agent** may be all you need for one app.
-- **[driftjs](https://github.com/pritam-ago/driftjs)** compares Postgres snapshots and can restore old rows. RowRipple can't.
-- **[diffium-db](https://github.com/kubeden/diffium-db)** watches Postgres in the terminal, structure included.
+- **[driftjs](https://github.com/pritam-ago/driftjs)** compares snapshots of Postgres's `public` schema and can restore old rows. RowRipple can't.
+- **[diffium-db](https://github.com/kubeden/diffium-db)** watches rows and structure in Postgres, in the terminal.
 - **[tabletrace](https://github.com/monorka/tabletrace-cli)** watches Postgres tables you pick, in the terminal or a [desktop app](https://github.com/monorka/tabletrace-oss).
-- **[dbwatch](https://github.com/kanchingyg/dbwatch)** compares SQLite and D1 around a command. It can undo, and has an MCP server.
+- **[dbwatch](https://github.com/kanchingyg/dbwatch)** compares the rows of a SQLite or local D1 file around a command. It can undo, and has an MCP server.
 
 Pick RowRipple to click in the app and read the result in a browser, or to send a report with values hidden. It names every table it didn't check.
 

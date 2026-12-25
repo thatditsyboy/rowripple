@@ -52,7 +52,7 @@ test('planted secrets of every kind stay out, wherever they occur', () => {
     ...shopResult, from: 1_766_640_123_456, to: 1_766_640_987_654,
     checked: [{ table: t('people'), rowsBefore: 731_902, rowsAfter: 731_904 }, { table: t('mail_jane.roe@example.test'), rowsBefore: 1, rowsAfter: 1 }],
     notChecked: [
-      { table: t('big'), code: 'too-large', reason: error, roughRows: 88_776_655 },
+      { table: t('big'), code: 'too-large', reason: error },
       { table: t('calls', 'tenant_07700900123'), code: 'failed', reason: `cannot read ${SECRETS.session}` },
     ],
     views: [t('by_phone_07700900123')],
@@ -340,14 +340,13 @@ function randomResult(r: Random): { result: Result; secrets: string[] } {
   const result: Result = {
     format: FORMAT, database: r.pick(['postgres', 'sqlite']), from: Number(value().replace(/\D/g, '') || 1), to: 1_766_640_000_000 + r.below(1e9),
     checked: tables.map((table) => ({ table, rowsBefore: 1e6 + r.below(1e6), rowsAfter: 1e6 + r.below(1e6) })),
-    notChecked: CODES.slice(r.below(9)).map((code) => ({ table: t(`skipped_${code}`), code, reason: `error near ${value()}`, roughRows: 1e6 + r.below(1e6) })),
+    notChecked: CODES.slice(r.below(9)).map((code) => ({ table: t(`skipped_${code}`), code, reason: `error near ${value()}` })),
     views: ['z_view', 'a_view', 'm_view'].slice(r.below(4)).map((name) => t(name)), changes,
     links: tables.slice(1).map((from) => ({ from, fromColumns: ['note'], to: tables[0]!, toColumns: ['id'] })),
     findings: pair.length === 2 ? [{ rule: 'same-row-added-twice', table: changes[pair[0]!]!.table, changes: pair, message: value() }] : [],
     notes: Array.from({ length: r.below(3) }, value),
   };
   for (const c of result.checked) secrets.push(String(c.rowsBefore), String(c.rowsAfter));
-  for (const n of result.notChecked) secrets.push(String(n.roughRows));
   secrets.push(String(result.to));
   return { result, secrets };
 }
