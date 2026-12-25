@@ -5,7 +5,7 @@ import { added, assertChanges, assertNotChecked, changed, find, look, observe, P
 import type { PgDb } from './postgres-db.ts';
 import { assertLinks } from './shared-cases.ts';
 
-type PgCase = Case<PgDb>;
+export type PgCase = Case<PgDb>;
 const inSchema = (schema: string, name: string): TableRef => ({ schema, name });
 
 /** Type, value before, value after, and their exact text where no display setting affects it. */
@@ -44,7 +44,7 @@ const TYPES: [type: string, before: string, after: string, text?: [string, strin
  * Three tables, and a reading held up in the middle: `m_middle` is locked until `action` is done.
  * Whatever order the reader uses, a table is still to be read when `action` runs.
  */
-async function duringRead(t: Trial<PgDb>, reader: Reader, action: string): Promise<Reading> {
+export async function duringRead(t: Trial<PgDb>, reader: Reader, action: string, patience = 400): Promise<Reading> {
   const blocker = await t.db.session();
   const writer = await t.db.session();
   try {
@@ -54,13 +54,13 @@ async function duringRead(t: Trial<PgDb>, reader: Reader, action: string): Promi
     reading.catch(() => {});
     await t.db.readerWaitsFor('m_middle', () => done);
     const acting = writer.run(action);
-    await Promise.race([acting, sleep(400)]);
+    await Promise.race([acting, sleep(patience)]);
     await blocker.run('COMMIT');
     await within(20_000, 'a write by the app during a reading', acting);
     return await reading;
   } finally { await blocker.close(); await writer.close(); }
 }
-const THREE_TABLES = `CREATE TABLE a_first (id integer PRIMARY KEY, v text); INSERT INTO a_first VALUES (1, 'old');
+export const THREE_TABLES = `CREATE TABLE a_first (id integer PRIMARY KEY, v text); INSERT INTO a_first VALUES (1, 'old');
   CREATE TABLE m_middle (id integer PRIMARY KEY, v text); INSERT INTO m_middle SELECT g, 'same' FROM generate_series(1, 20) g;
   CREATE TABLE z_last (id integer PRIMARY KEY, v text); INSERT INTO z_last SELECT g, 'old' FROM generate_series(1, 200) g;`;
 
@@ -78,17 +78,42 @@ function moment(t: Trial<PgDb>, reading: Reading, table: string, rowsOld: number
 function assertOneMoment(moments: ('old' | 'new' | null)[]): void {
   assert.ok(new Set(moments.filter((m) => m !== null)).size <= 1, `one reading mixes two moments: ${moments.join(', ')}`);
 }
-const during = (name: string, changeOf: (table: string) => string, rowsNew: (table: string, old: number) => number): PgCase => ({
+export const during = (name: string, changeOf: (table: string) => string, rowsNew: (table: string, old: number) => number, prepare: (table: string) => string = () => ''): PgCase => ({
   name,
   async run(t) {
     for (const [target, other] of [['z_last', 'a_first'], ['a_first', 'z_last']] as const) {
-      await t.db.run(`DROP TABLE IF EXISTS a_first, m_middle, z_last; ${THREE_TABLES}`);
+      await t.db.run(`DROP SCHEMA public CASCADE; CREATE SCHEMA public; ${THREE_TABLES} ${prepare(target)}`);
       const reading = await duringRead(t, await t.open(), `BEGIN; UPDATE ${other} SET v = 'new'; ${changeOf(target)}; COMMIT`);
       const size = { a_first: 1, z_last: 200 };
       assertOneMoment([moment(t, reading, target, size[target], rowsNew(target, size[target])), moment(t, reading, other, size[other], size[other])]);
     }
   },
 });
+
+/** One row holding every type, with the values from `TYPES` before or after their change. */
+export async function fillKinds(db: PgDb, which: 'before' | 'after'): Promise<void> {
+  const sql = TYPES.map(([, before, after]) => `'${(which === 'before' ? before : after).replaceAll("'", "''")}'`);
+  await db.run(which === 'after' ? `UPDATE kinds SET ${sql.map((v, i) => `c${i} = ${v}`).join(', ')}`
+    : `CREATE TYPE mood AS ENUM ('ok', 'O K'); CREATE TYPE pair AS (n integer, s text); CREATE DOMAIN price AS numeric(10, 2) CHECK (VALUE > 0);
+      CREATE TABLE kinds (id integer PRIMARY KEY, ${TYPES.map(([type], i) => `c${i} ${type}`).join(', ')}); INSERT INTO kinds VALUES (1, ${sql.join(', ')})`);
+}
+
+/** Does something that may break the reader's connection, and fails if that would end the program. */
+export async function survivesCrash(act: () => Promise<void>): Promise<void> {
+  const crashes: unknown[] = [];
+  const note = (error: unknown): void => { crashes.push(error); };
+  process.prependListener('uncaughtException', note);
+  const catchers = process.listeners('uncaughtException').filter((l) => l !== note);
+  for (const l of catchers) process.removeListener('uncaughtException', l);
+  try {
+    await act();
+    await sleep(100);
+  } finally {
+    for (const l of catchers) process.on('uncaughtException', l);
+    process.removeListener('uncaughtException', note);
+  }
+  assert.deepEqual(crashes, [], 'the lost connection would have stopped the whole program');
+}
 
 const policyCase = (who: string, sees: 'all rows' | 'maybe not all rows', prepare: (t: Trial<PgDb>) => Promise<PostgresDatabase>, policy = "CREATE POLICY own ON private USING (owner = 'me')"): PgCase => ({
   name: `row-level security: ${who} sees ${sees}`,
@@ -109,13 +134,10 @@ export const postgresCases: PgCase[] = [
   {
     name: 'every kind of value keeps its exact text, and its smallest change is seen',
     async run(t) {
-      const sql = (v: string): string => `'${v.replaceAll("'", "''")}'`;
-      await t.db.run(`CREATE TYPE mood AS ENUM ('ok', 'O K'); CREATE TYPE pair AS (n integer, s text); CREATE DOMAIN price AS numeric(10, 2) CHECK (VALUE > 0);
-        CREATE TABLE kinds (id integer PRIMARY KEY, ${TYPES.map(([type], i) => `c${i} ${type}`).join(', ')});
-        INSERT INTO kinds VALUES (1, ${TYPES.map(([, v]) => sql(v)).join(', ')})`);
+      await fillKinds(t.db, 'before');
       const reader = await t.open();
       const readings = [await look(t.db, reader)];
-      await t.db.run(`UPDATE kinds SET ${TYPES.map(([, , v], i) => `c${i} = ${sql(v)}`).join(', ')}`);
+      await fillKinds(t.db, 'after');
       readings.push(await look(t.db, reader));
       for (const [i, [type, before, after, text]] of TYPES.entries()) {
         const got = readings.map((r) => rowsOf(t.db, r, 'kinds')[0]![i + 1]!);
@@ -176,7 +198,7 @@ export const postgresCases: PgCase[] = [
     name: 'app tables named like system tables fool nobody',
     async run(t) {
       const [name] = await t.db.query('SELECT current_database() AS name');
-      await t.db.run(`CREATE TABLE public.pg_class (LIKE pg_catalog.pg_class); CREATE TABLE public.pg_attribute (attrelid oid, attname name, attnum smallint, attisdropped boolean); CREATE TABLE public.plain (id integer);
+      await t.db.run(`CREATE TABLE public.pg_class (LIKE pg_catalog.pg_class); CREATE TABLE public.pg_attribute (attrelid oid, attname name, attnum smallint, attisdropped boolean, atttypid oid, atttypmod integer); CREATE TABLE public.plain (id integer);
         ALTER DATABASE ${name!['name']} SET search_path = public, pg_catalog`);
       await observe(t, 'INSERT INTO public.plain VALUES (1)', [added('plain', { id: '1' })]);
     },
@@ -421,19 +443,7 @@ export const postgresCases: PgCase[] = [
       const { database } = await t.db.user('plain', 'BYPASSRLS SUPERUSER');
       const reader = await t.open(database);
       await look(t.db, reader);
-      const crashes: unknown[] = [];
-      const note = (error: unknown): void => { crashes.push(error); };
-      process.prependListener('uncaughtException', note);
-      const catchers = process.listeners('uncaughtException').filter((l) => l !== note);
-      for (const l of catchers) process.removeListener('uncaughtException', l);
-      try {
-        await t.db.run("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()");
-        await sleep(100);
-      } finally {
-        for (const l of catchers) process.on('uncaughtException', l);
-        process.removeListener('uncaughtException', note);
-      }
-      assert.deepEqual(crashes, [], 'the lost connection would have stopped the whole program');
+      await survivesCrash(() => t.db.run("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()"));
       const reading = await read(reader).catch((error: Error) => { assert.ok(!error.message.includes(PASSWORD), 'the password is in the error'); });
       if (reading) assert.deepEqual(rowsOf(t.db, reading, 'plain'), [['1']]);
     },

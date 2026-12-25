@@ -6,7 +6,7 @@ import { PASSWORD, until, type Db, type Session } from './harness.ts';
 
 export const SERVER = process.env['ROWRIPPLE_TEST_PG'];
 export const NO_SERVER = 'set ROWRIPPLE_TEST_PG to the address of a throwaway Postgres server, as a superuser. It must listen on 127.0.0.1 only';
-const APP = 'rowripple-contract-app';
+export const APP = 'rowripple-contract-app';
 let made = 0;
 
 export interface PgDb extends Db {
@@ -25,9 +25,9 @@ async function connect(address: string): Promise<pg.Client> {
   return client;
 }
 
-/** Tables a user can have. Partitions belong to their parent. */
+/** Tables a user can have: Postgres numbers its own below 16384. Partitions belong to their parent. */
 const TABLES = `SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-  WHERE c.relkind IN ('r', 'p', 'm', 'f', 'v') AND NOT c.relispartition AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname NOT LIKE 'pg\\_toast\\_temp\\_%'`;
+  WHERE c.relkind IN ('r', 'p', 'm', 'f', 'v') AND NOT c.relispartition AND c.oid >= 16384`;
 
 export async function freshPostgres(): Promise<PgDb> {
   const name = `rowripple_contract_${process.pid}_${++made}`;

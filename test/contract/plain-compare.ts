@@ -24,6 +24,12 @@ function compareTable(old: TableRows | undefined, now: TableRows | undefined, no
   const { table, key, columns: all } = (now ?? old)!;
   const lone = old && now ? [...old.columns.filter((c) => !now.columns.includes(c)), ...now.columns.filter((c) => !old.columns.includes(c))] : [];
   if (lone.length > 0) notes.push(`${tableName(table)}: ${lone.join(', ')} was added or dropped, and not compared.`);
+  if (old && !now) notes.push(`${tableName(table)} is no longer listed under this name (dropped, renamed or made a partition).`);
+  for (const [i, c] of (now?.columns ?? []).entries()) {
+    const was = old?.types?.[old.columns.indexOf(c)];
+    const is = now?.types?.[i];
+    if (was !== undefined && is !== undefined && was !== is) notes.push(`${tableName(table)}: the type of ${c} changed from ${was} to ${is}.`);
+  }
   const columns = all.filter((c) => !lone.includes(c));
   const oldRows = old?.rows.map((r) => toRow(old, r)) ?? [];
   const nowRows = now?.rows.map((r) => toRow(now, r)) ?? [];

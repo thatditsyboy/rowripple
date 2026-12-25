@@ -18,7 +18,8 @@ const spoiled = (spoil: (reading: Reading, past: Reading[], options: ReadOptions
   return {
     async read(o = {}) { const r = spoil(await reader.read(options(o)), past, o); past.push(r); return r; },
     close: () => reader.close(),
-  } satisfies Reader;
+    ...(reader.openSignal && { openSignal: () => reader.openSignal!() }),
+  } satisfies Reader & { openSignal?: unknown };
 };
 const tables = (change: (t: TableRows) => TableRows) => spoiled((r) => ({ ...r, tables: r.tables.map(change) }));
 const values = (change: (v: string) => Value) => tables((t) => ({ ...t, rows: t.rows.map((row) => row.map((v) => (v === null ? null : change(v)))) }));
@@ -61,6 +62,10 @@ export const wrongReaders: Wrong[] = [
   { does: 'compares nothing in a table whose columns changed', compare: comparing((r, other) => ({ ...r, tables: r.tables.filter((t) => `${twin(t, other)?.columns}` === `${t.columns}`) })),
     caughtBy: { 'columns added, dropped and renamed between two readings': /wrong changes after a migration/ } },
   { does: 'does not say that a column was not compared', compare: (before, after) => ({ ...plainCompare(before, after), notes: [] }), caughtBy: { 'columns added, dropped and renamed between two readings': /no note says/ } },
+  { does: 'gives no column types', wrap: tables(({ types: _, ...t }) => t), caughtBy: { 'a changed column type is noted, even when every value reads the same': /no note says/ } },
+  { does: 'notes the type of every column', compare: (before, after) => { const r = plainCompare(before, after); return { ...r, notes: [...r.notes, 'goods: the type of label changed.'] }; }, caughtBy: { 'a changed column type is noted, even when every value reads the same': /did not change/ } },
+  { does: 'calls a table that is gone dropped', compare: (before, after) => { const r = plainCompare(before, after); return { ...r, notes: r.notes.map((n) => n.replace(/is no longer listed.*/, 'was dropped.')) }; },
+    caughtBy: { 'the note for a table that is gone does not claim that it was dropped': /may have been renamed/ } },
   { does: 'forgets the views', wrap: spoiled((r) => ({ ...r, views: [] })), caughtBy: { 'views are listed as views, never read as tables': /list of views/ } },
   { does: 'shows views as tables', wrap: spoiled((r) => ({ ...r, tables: [...r.tables, ...r.views.map((table) => ({ table, columns: [], key: [], rows: [] }))] })), caughtBy: { 'views are listed as views, never read as tables': NAMED } },
   { does: 'pairs the columns of a link in table order', wrap: spoiled((r) => ({ ...r, links: r.links.map((l) => ({ ...l, toColumns: [...l.toColumns].sort() })) })), caughtBy: { 'declared links, with composite, self and odd-named ones': /links are wrong/ } },
@@ -95,6 +100,18 @@ export const wrongPostgres: { does: string; faults: PostgresFaults; caughtBy: Re
   { does: 'shows booleans as t and f', faults: { shortBooleans: true }, caughtBy: { 'booleans are written as true and false, and missing stays missing': /wrong text/ } },
   { does: 'waits forever for a table asked for by name', faults: { waitsWhenAsked: true }, caughtBy: { 'asking for a table by name does not lift the limit on waiting for its lock': /longer than/ } },
   { does: 'is silent about large objects', faults: { forgetsLargeObjects: true }, caughtBy: { 'large objects are named as not checked, only when there are any': /must be named/ } },
+  { does: 'makes its settings for the whole connection', faults: { setsForSession: true }, caughtBy: {
+    "through a pooler, the app's connection works and is unchanged after a reading": /can't write|was changed/, 'through a pooler, a reading that met a locked and a broken table leaves nothing behind': /can't write|was changed/ } },
+  { does: 'changes settings on the connection of its live signal', faults: { signalSets: true }, caughtBy: { "through a pooler, the live signal leaves the app's connection unchanged": /can't write|was changed/ } },
+  { does: 'believes that names stay the same', faults: { trustsNames: true }, caughtBy: {
+    'a table swapped by renaming during a reading never looks emptied': MOMENTS, 'a partitioned table swapped by renaming during a reading never looks emptied': MOMENTS,
+    'two columns swapped by renaming during a reading are not mixed with the old moment': MOMENTS, 'a column dropped and made again during a reading is not mixed with the old moment': MOMENTS } },
+  { does: 'does arithmetic with whatever operators the app has', faults: { dividesFirst: true }, caughtBy: { "the app's own operators and functions are never run": /opening the reader ran code/ } },
+  { does: 'is silent about a trigger that runs at each login', faults: { forgetsLoginTrigger: true }, caughtBy: { 'a trigger that runs at each login is mentioned in a note, only while it is on': /no note says/ } },
+  { does: 'skips whole schemas of Postgres', faults: { skipsSystemSchemas: true }, caughtBy: { 'a table of the app inside information_schema is read or named': NAMED } },
+  { does: "keeps the app's time limits", faults: { keepsTimeLimits: true }, caughtBy: { "time limits the app set for its own queries don't stop a reading": /./ } },
+  { does: 'fixes only the best-known settings', faults: { fixesFewSettings: true }, caughtBy: { 'no setting of the database invents a change': CHANGES } },
+  { does: 'shows a lost connection as an empty database', faults: { hidesLoss: true }, caughtBy: { 'a connection cut in the middle of a reading fails with one plain sentence': /was not read/ } },
   { does: 'fills gaps in from the environment', faults: { usesEnvironment: true }, caughtBy: { 'nothing is taken from the environment': /environment/ } },
 ];
 export const wrongPostgresAnswers: Wrong[] = [

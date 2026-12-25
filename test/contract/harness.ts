@@ -7,8 +7,13 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { problems, tableId, tableName, type Change, type Compare, type Database, type Reader, type Reading, type ReadOptions, type Row, type TableRef, type TableRows } from '../../src/core/result.ts';
+import type { ActivitySignal } from '../../src/session/activity.ts';
 
-export type Open = (database: Database) => Promise<Reader>;
+/** A reader as the live page uses it. `openSignal` is described in `src/session/activity.ts`. */
+export interface LiveReader extends Reader { openSignal(): Promise<ActivitySignal> }
+export type Open = (database: Database) => Promise<Reader & { openSignal?(): Promise<ActivitySignal> }>;
+/** Thrown when a reader lacks an optional part. The case is then shown as skipped, with this reason. */
+export class NotOffered extends Error {}
 export type Comparer = (before: Reading, after: Reading) => { readonly changes: readonly Change[]; readonly notes: readonly string[] };
 
 /** Password of every test user. It must never appear in anything a reader says. */
@@ -42,7 +47,7 @@ export interface Db extends Session {
 export interface Trial<D extends Db = Db> {
   readonly db: D;
   readonly comparers: ReadonlyMap<string, Comparer>;
-  open(database?: Database): Promise<Reader>;
+  open(database?: Database): Promise<LiveReader>;
 }
 export interface Case<D extends Db = Db> { readonly name: string; run(trial: Trial<D>): Promise<void> }
 
@@ -61,6 +66,11 @@ export async function within<T>(limit: number, what: string, work: Promise<T>): 
   try { return await Promise.race([work, late]); } finally { clearTimeout(timer); }
 }
 
+/** Runs a case in a test, and skips it if it needs a part that this reader doesn't offer. */
+export async function runIn<D extends Db>(test: { skip(reason: string): void }, ...run: Parameters<typeof runCase<D>>): Promise<void> {
+  await runCase(...run).catch((error: unknown) => { if (error instanceof NotOffered) test.skip(error.message); else throw error; });
+}
+
 export async function runCase<D extends Db>(fresh: () => Promise<D>, c: Case<D>, open: Open, comparers: Trial['comparers']): Promise<void> {
   const db = await fresh();
   const readers: Reader[] = [];
@@ -70,7 +80,10 @@ export async function runCase<D extends Db>(fresh: () => Promise<D>, c: Case<D>,
       open: async (database = db.database) => {
         const opened = await open(database);
         let closing: Promise<void> | undefined;
-        const reader: Reader = { read: (options) => opened.read(options), close: () => (closing ??= opened.close()) };
+        const reader: LiveReader = {
+          read: (options) => opened.read(options), close: () => (closing ??= opened.close()),
+          openSignal: async () => { if (!opened.openSignal) throw new NotOffered('this reader has no live signal'); return opened.openSignal(); },
+        };
         readers.push(reader);
         return reader;
       },

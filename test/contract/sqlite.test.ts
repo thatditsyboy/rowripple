@@ -1,6 +1,6 @@
 // The contract for the SQLite reader.
 import { test } from 'node:test';
-import { load, productComparer, runCase, type Open } from './harness.ts';
+import { load, productComparer, runIn, type Open } from './harness.ts';
 import { plainCompare } from './plain-compare.ts';
 import { freshSqlite } from './sqlite-db.ts';
 import { sqliteJournalSuite, sqliteSuite } from './suites.ts';
@@ -10,5 +10,5 @@ const comparers = new Map([['the test comparer', plainCompare], ...await product
 const skip = 'missing' in reader && reader.missing;
 
 for (const [mode, suite] of [['WAL', sqliteSuite], ['DELETE', sqliteJournalSuite]] as const) {
-  for (const c of suite) test(`SQLite reader, ${mode} journal: ${c.name}`, { skip }, () => runCase(freshSqlite(mode), c, (reader as { value: Open }).value, comparers));
+  for (const c of suite) test(`SQLite reader, ${mode} journal: ${c.name}`, { skip }, (test) => runIn(test, freshSqlite(mode), c, (reader as { value: Open }).value, comparers));
 }

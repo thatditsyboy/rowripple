@@ -185,6 +185,30 @@ export const sharedCases: Case[] = [
     },
   },
   {
+    name: "a changed column type is noted, even when every value reads the same",
+    async run(t) {
+      await t.db.run("CREATE TABLE goods (id integer PRIMARY KEY, amount integer, label text); INSERT INTO goods VALUES (1, 5, 'x')");
+      const { before, after } = await observe(t, "DROP TABLE goods; CREATE TABLE goods (id integer PRIMARY KEY, amount text, label text); INSERT INTO goods VALUES (1, '5', 'x')", []);
+      for (const [name, compare] of t.comparers) {
+        const notes = compare(before, after).notes.filter((n) => /type/i.test(n));
+        assert.ok(notes.some((n) => n.includes('goods') && n.includes('amount')), `no note says that the type of goods.amount changed, with ${name}`);
+        assert.ok(!notes.some((n) => n.includes('label')), `a note names a column whose type did not change, with ${name}`);
+      }
+    },
+  },
+  {
+    name: 'the note for a table that is gone does not claim that it was dropped',
+    async run(t) {
+      await t.db.run('CREATE TABLE clients (id integer PRIMARY KEY); INSERT INTO clients VALUES (1)');
+      const { before, after } = await observe(t, 'ALTER TABLE clients RENAME TO customers', [removed('clients', { id: '1' }), added('customers', { id: '1' })]);
+      for (const [name, compare] of t.comparers) {
+        const notes = compare(before, after).notes.filter((n) => n.includes('clients'));
+        assert.ok(notes.some((n) => /no longer listed/i.test(n) && /renamed/i.test(n)), `no note says that clients may have been renamed, with ${name}`);
+        assert.ok(!notes.some((n) => /was dropped/i.test(n)), `a note claims that clients was dropped, with ${name}`);
+      }
+    },
+  },
+  {
     name: 'views are listed as views, never read as tables',
     async run(t) {
       await t.db.run(`${NOTES}; CREATE VIEW recent AS SELECT * FROM notes; CREATE VIEW "odd.view" AS SELECT id FROM notes`);

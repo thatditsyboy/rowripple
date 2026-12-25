@@ -88,7 +88,7 @@ export async function openSimpleSqlite(database: Database, faults: SqliteFaults 
     const query = db.prepare(`SELECT ${[...list, ...columns.map((c) => `hex(${id(c)})`)].join(', ')} FROM ${id(table.name)}`);
     query.setReadBigInts(true);
     query.setReturnArrays(true);
-    return { table, columns, key, rows: (query.all() as unknown as unknown[][]).map((r) => list.map((_, i) => exact(r[i], r[list.length + i], types[i]!))) };
+    return { table, columns, types: info.map((c) => String(c['type'])), key, rows: (query.all() as unknown as unknown[][]).map((r) => list.map((_, i) => exact(r[i], r[list.length + i], types[i]!))) };
   }
 
   function readLinks(db: DatabaseSync, tables: readonly TableRows[]): Link[] {
