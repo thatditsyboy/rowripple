@@ -6,31 +6,50 @@ import { test } from 'node:test';
 
 const SRC = path.resolve(import.meta.dirname, '../../src');
 
-/** Which other parts, Node modules ('node') and packages each part may import. */
+/**
+ * Which other parts, Node modules ('node') and packages each part may import. The longest matching
+ * name wins. Whatever can be saved or shared may see only what `privacy` lets through.
+ */
 const MAY_IMPORT: Record<string, readonly string[]> = {
   core: [],
   privacy: ['core'],
   readers: ['core', 'node', 'pg'],
   session: ['core', 'readers', 'node'],
-  outputs: ['core', 'privacy'],
-  page: ['core', 'session', 'privacy', 'outputs', 'node'],
+  'outputs/terminal': ['core'],
+  'outputs/json': ['core'],
+  'outputs/html': ['privacy'],
+  'outputs/markdown': ['privacy'],
+  page: ['core', 'session', 'privacy', 'outputs', 'page/save', 'node'],
+  'page/save': ['privacy', 'outputs', 'node'],
   cli: ['core', 'readers', 'session', 'outputs', 'page', 'node'],
 };
 
+const partOf = (file: string): string | undefined =>
+  Object.keys(MAY_IMPORT).filter((p) => file === `${p}.ts` || file.startsWith(`${p}/`)).sort((a, b) => b.length - a.length)[0];
+
+/** Blanks out comments, and text too when asked, without being fooled by one inside the other. */
+function strip(code: string, text: boolean): string {
+  return code.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, (m) => (m.startsWith('/') ? ' ' : text ? "''" : m));
+}
+
 export function violations(file: string, code: string): string[] {
-  const part = file.split('/')[0]!;
-  const allowed = MAY_IMPORT[part];
-  if (!allowed) return [`${file}: "${part}" is not a known part`];
+  const part = partOf(file);
+  if (!part) return [`${file}: this folder is not in the list of parts`];
+  const allowed = MAY_IMPORT[part]!;
   const wrong: string[] = [];
-  const imports = /\b(?:import|export)\s+(?:[^'"`;]*?\sfrom\s+)?['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*(['"`]?)([^)'"`]*)/g;
-  for (const m of code.matchAll(imports)) {
+  const imports = /\b(?:import|export)\b\s*(?:[^'"`;()]*?\bfrom\s*)?['"]([^'"]+)['"]|\b(?:import|require)\s*\(\s*(['"`]?)([^)'"`]*)/g;
+  for (const m of strip(code, false).matchAll(imports)) {
     if (m[1] === undefined && !m[2]) { wrong.push(`${file}: an import must name its target directly`); continue; }
     const target = (m[1] ?? m[3])!;
-    const to = target.startsWith('.') ? path.posix.normalize(path.posix.join(path.posix.dirname(file), target)).split('/')[0]!
+    const own = target.startsWith('.');
+    const to = own ? partOf(path.posix.join(path.posix.dirname(file), target)) ?? target
       : target.startsWith('node:') ? 'node' : target.split('/')[0]!;
-    if (to !== part && !allowed.includes(to)) wrong.push(`${file}: may not import ${target}`);
+    if (to !== part && !allowed.includes(to) && !(own && allowed.includes(to.split('/')[0]!))) wrong.push(`${file}: may not import ${target}`);
   }
-  if (!allowed.includes('node') && /\b(?:process|fetch|WebSocket)\b\s*[.(]/.test(code)) wrong.push(`${file}: may not use the outside world`);
+  if (!allowed.includes('node')) {
+    const used = strip(code, true).match(/(?<![.\w$])(?:process|fetch|WebSocket|EventSource|globalThis)\b(?!\s*:)/);
+    if (used) wrong.push(`${file}: may not use ${used[0]}`);
+  }
   return wrong;
 }
 
@@ -46,7 +65,18 @@ test('the check itself catches forbidden imports', () => {
     ['page/a.ts', "import pg from 'pg';"], ['outputs/html/a.ts', "export { x } from '../../readers/x.ts';"],
     ['privacy/a.ts', "await import('node:net');"], ['page/a.ts', 'await import(name);'],
     ['core/a.ts', "import {\n  a,\n} from 'pg';"], ['core/a.ts', "import 'node:fs';"], ['core/a.ts', "fetch('x');"], ['extra/a.ts', ''],
+    ['core/a.ts', "import {\n  Pool, // the driver's pool\n} from 'pg';"], ['page/a.ts', "import {\n  x, // one; two\n} from '../readers/x.ts';"],
+    ['core/a.ts', "import{Pool}from'pg'"], ['core/a.ts', 'const { env } = process;'], ['core/a.ts', "process['env'];"], ['privacy/a.ts', 'const get = fetch; get();'],
+    ['privacy/a.ts', "new EventSource('/x');"], ['core/a.ts', "const a = 'http://x'; fetch(a);"],
+    ['outputs/html/a.ts', "import type { Result } from '../../core/result.ts';"], ['outputs/markdown/a.ts', "import { x } from '../json/x.ts';"],
+    ['page/save/a.ts', "import type { Result } from '../../core/result.ts';"], ['outputs/a.ts', ''],
   ];
   for (const [file, code] of bad) assert.equal(violations(file, code).length, 1, `${file}: ${code}`);
   assert.deepEqual(violations('readers/postgres/a.ts', "import pg from 'pg'; import { x } from '../../core/result.ts'; import { y } from './b.ts';"), []);
+  const fine: [string, string][] = [
+    ['core/a.ts', "// don't fetch, and never import 'pg'\nconst a = 'process';"], ['core/a.ts', "const a = { process: 1 }; a.process;"],
+    ['outputs/html/a.ts', "import type { SavedResult } from '../../privacy/index.ts';"], ['page/a.ts', "import { save } from './save/a.ts';"],
+    ['page/save/a.ts', "import { html } from '../../outputs/html/a.ts';"],
+  ];
+  for (const [file, code] of fine) assert.deepEqual(violations(file, code), [], `${file}: ${code}`);
 });

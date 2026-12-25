@@ -119,10 +119,25 @@ export function problems(result: Result, known: readonly TableRef[]): string[] {
   }
   for (const c of result.changes) {
     if (!checked.has(tableId(c.table))) found.push(`${tableName(c.table)} has a change but is not listed as checked`);
-    if (c.kind === 'changed' && c.changedColumns.length === 0) found.push(`${tableName(c.table)} has a changed row with no changed column`);
+    if (c.kind !== 'changed') continue;
+    if (c.changedColumns.length === 0) found.push(`${tableName(c.table)} has a changed row with no changed column`);
+    for (const column of c.changedColumns) {
+      if (!Object.hasOwn(c.before, column) || !Object.hasOwn(c.after, column) || c.before[column] === c.after[column]) {
+        found.push(`${tableName(c.table)} names "${column}" as changed, but it did not change`);
+      }
+    }
+  }
+  for (const view of result.views) {
+    if (checked.has(tableId(view)) || notChecked.has(tableId(view))) found.push(`${tableName(view)} is listed as a view and as a table`);
   }
   for (const f of result.findings) {
-    if (f.changes.some((i) => !result.changes[i])) found.push(`a finding about ${tableName(f.table)} points at a change that does not exist`);
+    const rows = new Set(f.changes);
+    if (rows.size < 2 || rows.size !== f.changes.length) found.push(`a finding about ${tableName(f.table)} needs at least two different rows`);
+    for (const i of rows) {
+      const change = result.changes[i];
+      if (!change) found.push(`a finding about ${tableName(f.table)} points at a change that does not exist`);
+      else if (tableId(change.table) !== tableId(f.table)) found.push(`a finding about ${tableName(f.table)} points at a row of ${tableName(change.table)}`);
+    }
   }
   return found;
 }
