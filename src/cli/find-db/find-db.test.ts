@@ -73,6 +73,7 @@ test('nothing found: the demo is mentioned and the typed address stays hidden', 
   assert.equal(nameOf(database), 'typed');
   assert.deepEqual(asked, [true]);
   assert.match(screen, /npx rowripple demo[^]*Using typed on localhost:5433, user dev\.\n$/);
+  assert.ok(screen.includes(`RowRipple looked in ${folder}. If that is not the app's folder, go there and try again.`), screen);
   assert.equal((await run(folder, [''])).database, null);
   assert.equal((await run(folder, [url('typed', 'db.example.com')])).database, null);
 });
@@ -125,7 +126,7 @@ test('files that cannot be read are named and do not block', { skip: process.pla
 
 test('nothing from a file can steer the terminal', (t) => {
   const file = `DATABASE_URL=postgres://dev\u202E@localhost/shop\u200B\n`;
-  const next = decide(search(folderWith(t, { '.env': file, '.env.local': 'DATABASE_URL=postgres://\u001b[2J@evil\u001b]0;x\u0007/shop' }), {}), true);
+  const next = decide(search(folderWith(t, { '.env': file, '.env.local': 'DATABASE_URL=postgres://\u001b[2J@evil\u001b]0;x\u0007/shop' }), {}), true, '/x');
   assert.ok(next.kind === 'confirm');
   assert.match(next.question, /shop\? on localhost:5432, user dev\?/);
   assert.doesNotMatch(next.question.replaceAll('\n', ''), /[\p{Cc}\p{Cf}]/u);
@@ -275,7 +276,7 @@ test('the largest allowed files are searched in under a second', { timeout: 20_0
     const folder = folderWith(t, Object.fromEntries(['.env', '.env.local', 'apps/a/.env', 'apps/b/.env', 'apps/c/.env'].map((name) => [name, text])));
     // Time of this process alone: a busy computer must not fail the test.
     const start = process.cpuUsage();
-    decide(search(folder, {}), true);
+    decide(search(folder, {}), true, folder);
     const { user, system } = process.cpuUsage(start);
     const took = (user + system) / 1000;
     assert.ok(took < 1000, `${what}: ${Math.round(took)} ms`);

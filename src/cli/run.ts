@@ -12,27 +12,14 @@ import { openPostgres } from '../readers/postgres/index.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
 import { trusted } from '../session/action.ts';
 import { chooseDatabase } from './find-db/index.ts';
+import { sentenceFor } from './messages/errors.ts';
+import { RUN_HELP } from './messages/help.ts';
 
 /** RowRipple itself failed. 70 is "internal software error" in the old sysexits list, and rare elsewhere. */
 export const OUR_FAILURE = 70;
 const NOT_FOUND = 127;
 const CANNOT_START = 126;
 const LONGEST_WAIT = 3600;
-
-export const RUN_HELP = `Usage: npx rowripple run [options] -- <command> [arguments]
-
-Reads the database, runs the command, reads again and shows which rows changed.
-The command gets its arguments exactly as written, without a shell. For pipes: -- sh -c "a | b"
-
-Options:
-  --db <address>      Postgres address or SQLite file. Without it, RowRipple looks for one and asks.
-  --json <file>       Also write the whole result, with real values from the database, as JSON.
-  --json -            Write that JSON to standard output. The command's own output then goes to standard error.
-  --settle <seconds>  Read again after this wait, and mark what was saved late.
-
-Exit code: that of the command. ${OUR_FAILURE} if RowRipple itself failed, ${NOT_FOUND} if the command was not found,
-${CANNOT_START} if it could not be started, 128 plus the signal number if a signal ended it.
-`;
 
 /** Replaced in tests. */
 export interface Tools { choose(db: string | undefined): Promise<Database | null>; open(database: Database): Promise<Reader> }
@@ -86,7 +73,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   } catch (e) {
     if (e instanceof NotStarted) { say(`${e.message}\n`); return e.exitCode; }
     if (e instanceof Interrupted) { say(`\nStopped, so there is no result.${progress}\n`); return 128 + os.constants.signals[e.signal]; }
-    say(`${(e as Error).message}${progress}\n`);
+    say(`${sentenceFor(e)}${progress}\n`);
     return OUR_FAILURE;
   } finally {
     json?.discard();
@@ -105,7 +92,7 @@ function readOptions(args: readonly string[]): Options | 'help' {
     ({ values } = parseArgs({ args: [...own], options: { db: { type: 'string' }, json: { type: 'string' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } }));
   } catch {
     // Node's message can repeat an address with its password.
-    throw new Error('RowRipple does not understand these options. Write the command after --, as in: npx rowripple run -- npm test. "npx rowripple run --help" lists the options.');
+    throw new Error('RowRipple does not understand these options. Write the command after --, as in: npx rowripple run -- npm test. For the options: npx rowripple run --help');
   }
   if (values.help) return 'help';
   const command = end === -1 ? [] : args.slice(end + 1);

@@ -1,6 +1,6 @@
 import dns from 'node:dns/promises';
 import type { Database } from '../../core/result.ts';
-import { LOOPBACK, readAddress } from './address.ts';
+import { LOOPBACK, printable, readAddress } from './address.ts';
 import type { Env } from './env-file.ts';
 import { FILES } from './files.ts';
 import { search, type Found } from './search.ts';
@@ -17,13 +17,13 @@ const USE_DB = 'npx rowripple --db postgres://USER:PASSWORD@localhost:5432/NAME'
 /** A choice of one key, on one screen. */
 const MOST_CHOICES = 9;
 
-export function decide({ candidates, copies, refused, unclear }: Found, interactive: boolean): Next {
+export function decide({ candidates, copies, refused, unclear }: Found, interactive: boolean, folder: string): Next {
   const [first] = candidates;
   const shown = candidates.slice(0, MOST_CHOICES);
   const lines = (sentences: readonly string[]): string => sentences.slice(0, MOST_CHOICES).map((sentence) => `${sentence}\n`).join('');
   const notes = lines(first ? refused : [...refused, ...unclear]);
   if (!first && refused.length > 0) return { kind: 'stop', message: notes };
-  const nothing = `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (here, in apps/* and in packages/*).\n`;
+  const nothing = `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (here, in apps/* and in packages/*).\nRowRipple looked in ${printable(folder)}. If that is not the app's folder, go there and try again.\n`;
   if (!interactive) {
     const list = shown.map((c) => `Found in ${c.source}: ${c.label}.\n`).join('');
     return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. Say which database to read: ${USE_DB}\n` };
@@ -66,7 +66,7 @@ async function choose(options: Options, screen: Terminal): Promise<Database | nu
   if (db !== undefined) return use(db, 'The address after --db');
 
   const found = search(folder, env, localhost);
-  const next = decide(found, screen.interactive);
+  const next = decide(found, screen.interactive, folder);
   if (next.kind === 'stop') { screen.write(next.message); return null; }
   const answer = (await screen.ask(next.question, next.kind === 'type'))?.trim();
   if (next.kind === 'type' && answer) return use(answer, 'That address');

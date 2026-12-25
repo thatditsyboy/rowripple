@@ -153,7 +153,7 @@ test('a command that cannot start, or is ended by a signal, gets the code a shel
 test('--help explains the exit codes', limit, async (t) => {
   const { code, out } = await finish(t, database(t), ['--help']);
   assert.equal(code, 0);
-  assert.match(out, /70 if RowRipple itself failed/);
+  assert.match(out, /70 +RowRipple itself failed/);
 });
 
 test('Ctrl+C reaches the command, leaves nothing running, and still shows what changed', unix, async (t) => {

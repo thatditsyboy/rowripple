@@ -34,7 +34,10 @@ export function readAddress(text: string, where: string, folder: string, env: En
   if (sqlite) return sqliteFile(sqlite[1]!, where, folder);
   const parts = uriParts(address) ?? keywordParts(address);
   if (parts) return postgres(parts, where, env, localhost);
-  if (!address.includes('://') && !isNetworkPath(address) && realFile(path.resolve(folder, address)).length > 0) return sqliteFile(address, where, folder);
+  if (!address.includes('://') && !isNetworkPath(address)) {
+    const looksLikePath = /^\.{0,2}\/|\.(?:db3?|sqlite3?)$/i.test(address);
+    if (looksLikePath || realFile(path.resolve(folder, address)).length > 0) return sqliteFile(address, where, folder);
+  }
   return malformed(where);
 }
 

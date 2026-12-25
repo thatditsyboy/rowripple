@@ -14,12 +14,15 @@ const KEEP_FILE = 60_000;
  */
 export function openBrowser(address: string): () => void {
   if (!process.stdout.isTTY) return () => {};
+  let folder: string;
   // Only its owner can enter a folder made this way, on every system that knows owners.
-  const folder = mkdtempSync(path.join(os.tmpdir(), 'rowripple-'));
+  try { folder = mkdtempSync(path.join(os.tmpdir(), 'rowripple-')); } catch { return () => {}; }
   const remove = (): void => rmSync(folder, { recursive: true, force: true });
   const file = path.join(folder, 'open.html');
   const target = address.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  writeFileSync(file, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${target}"><title>RowRipple</title><a href="${target}">Open RowRipple</a>\n`, { mode: 0o600 });
+  try {
+    writeFileSync(file, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${target}"><title>RowRipple</title><a href="${target}">Open RowRipple</a>\n`, { mode: 0o600 });
+  } catch { remove(); return () => {}; }
   const [command, ...args] = process.platform === 'darwin' ? ['open'] : process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : ['xdg-open'];
   spawn(command!, [...args, file], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
   setTimeout(remove, KEEP_FILE).unref();

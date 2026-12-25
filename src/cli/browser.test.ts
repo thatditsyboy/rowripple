@@ -43,3 +43,11 @@ test('without a terminal nothing is opened or written', { skip }, async () => {
   const r = await run('http://127.0.0.1:1/x/', false);
   try { assert.deepEqual([r.files.includes('noted'), r.left], [false, []]); } finally { r.clean(); }
 });
+
+test('without a usable temporary folder the program goes on: the address is on the screen anyway', { skip }, async () => {
+  const script = "process.stdout.isTTY = true; const { openBrowser } = await import(process.argv[1]); openBrowser('http://127.0.0.1:1/x/')(); console.log('goes on');";
+  const out = await new Promise((resolve) => {
+    execFile(process.execPath, ['--input-type=module', '-e', script, path.join(import.meta.dirname, 'browser.ts')], { env: { PATH: '/nowhere', TMPDIR: '/nowhere' } }, (_e, text) => resolve(text));
+  });
+  assert.equal(out, 'goes on\n');
+});

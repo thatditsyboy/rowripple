@@ -26,7 +26,7 @@ export async function demo(): Promise<void> {
     if (await Promise.race([session.ready, stopped]) === 'stopped') return;
     const address = await shop.open(page.address);
     page.linkTo('the demo shop', address);
-    process.stdout.write(`Ready. Place the order in the shop, then see what it changed.\n  Shop:      ${address}\n  RowRipple: ${page.address}\nPress Ctrl+C here to stop. The shop and its data are then removed.\n`);
+    process.stdout.write(`Ready. Place the order in the shop, then see what it changed.\n  Shop:      ${address}\n  RowRipple: ${page.address}\nIf no browser opens, open the shop's address yourself. Press Ctrl+C here to stop.\nThe shop and its data are then removed.\n`);
     forgetFile = openBrowser(address);
     await stopped;
   } finally {

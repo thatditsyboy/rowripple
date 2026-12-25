@@ -39,7 +39,7 @@ test('from the command to the changed row, then a clean stop', { skip }, async (
     await sql.connect();
     await sql.query('CREATE TABLE orders(id int PRIMARY KEY, status text)');
     const run = start(url.href);
-    const page = (await run.until(/Open (\S+)/))[1]!;
+    const page = (await run.until(/yourself: (\S+)/))[1]!;
     await run.until(/Ready\. Click something/);
     await sql.query("INSERT INTO orders VALUES (42, 'pending')");
     // Nothing is pressed: the row must show by itself.
@@ -57,7 +57,7 @@ test('from the command to the changed row, then a clean stop', { skip }, async (
     await early.until(/Getting ready/);
     early.child.kill('SIGINT');
     const stopped = await early.ended;
-    assert.deepEqual([stopped.code, stopped.err], [0, '']); assert.match(stopped.out, /Open \S+\nstopped\n$/);
+    assert.deepEqual([stopped.code, stopped.err], [0, '']); assert.match(stopped.out, /yourself: \S+\nstopped\n$/);
     await sql.query('ROLLBACK');
   } finally { await sql.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); }
 });
@@ -69,7 +69,7 @@ test('a SQLite file: the changed row shows by itself, and nothing stays beside t
   const app = (sql: string): void => { const db = new (sqlite().DatabaseSync)(file); db.exec(sql); db.close(); };
   app('CREATE TABLE orders(id INTEGER PRIMARY KEY, status TEXT)');
   const run = start(pathToFileURL(file).href);
-  const page = (await run.until(/Open (\S+)/))[1]!;
+  const page = (await run.until(/yourself: (\S+)/))[1]!;
   await run.until(/Ready\. Click something/);
   app("INSERT INTO orders VALUES (42, 'pending')");
   let html = '';
