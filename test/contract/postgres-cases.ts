@@ -127,16 +127,15 @@ export const postgresCases: PgCase[] = [
           assert.ok(same!['same'], `${got[j]} is not ${value} (${type})`);
         }
       }
-      for (const [, compare] of t.comparers) assert.equal(compare(readings[0]!, readings[1]!).length, 1);
+      for (const [, compare] of t.comparers) assert.equal(compare(readings[0]!, readings[1]!).changes.length, 1);
     },
   },
   {
-    name: 'true, false and missing are three values',
+    name: 'booleans are written as true and false, and missing stays missing',
     async run(t) {
-      await t.db.run('CREATE TABLE flags (id integer PRIMARY KEY, f boolean); INSERT INTO flags VALUES (1, true), (2, false), (3, NULL)');
-      const rows = [...rowsOf(t.db, await look(t.db, await t.open()), 'flags')].sort((a, b) => Number(a[0]) - Number(b[0])).map((r) => r[1]);
-      // Postgres writes `t` by itself and `true` when cast to text. The contract accepts either.
-      assert.ok([['t', 'f', null], ['true', 'false', null]].some((want) => JSON.stringify(want) === JSON.stringify(rows)), `got ${JSON.stringify(rows)}`);
+      await t.db.run('CREATE DOMAIN answer AS boolean; CREATE TABLE flags (id integer PRIMARY KEY, f boolean, g answer); INSERT INTO flags VALUES (1, true, false), (2, false, true), (3, NULL, NULL)');
+      const rows = [...rowsOf(t.db, await look(t.db, await t.open()), 'flags')].sort((a, b) => Number(a[0]) - Number(b[0]));
+      assert.deepEqual(rows, [['1', 'true', 'false'], ['2', 'false', 'true'], ['3', null, null]], 'wrong text for true, false or missing');
     },
   },
   {
@@ -310,6 +309,32 @@ export const postgresCases: PgCase[] = [
       } finally { await other.close(); }
       await t.db.assertFree();
       assert.equal(rowsOf(t.db, await look(t.db, reader), 'busy').length, 1);
+    },
+  },
+  {
+    name: 'asking for a table by name does not lift the limit on waiting for its lock',
+    async run(t) {
+      await t.db.run('CREATE TABLE busy (id integer)');
+      const reader = await t.open();
+      const other = await t.db.session();
+      try {
+        await other.run('BEGIN; LOCK TABLE busy IN ACCESS EXCLUSIVE MODE');
+        assertNotChecked(t.db, await look(t.db, reader, { noTimeLimit: [inSchema('public', 'busy')] }), 'busy', 'locked');
+      } finally { await other.close(); }
+    },
+  },
+  {
+    name: 'large objects are named as not checked, only when there are any',
+    async run(t) {
+      await t.db.run('CREATE TABLE plain (id integer); GRANT SELECT ON plain TO PUBLIC');
+      const readers = [await t.open(), await t.open((await t.db.user('plain')).database)];
+      for (const reader of readers) await look(t.db, reader); // also fails if they are named without need
+      await t.db.run("SELECT lo_from_bytea(0, 'x')");
+      for (const reader of readers) {
+        const reading = await read(reader);
+        assert.equal(reading.notChecked.filter((n) => /large.?object/i.test(n.table.name)).length, 1, 'large objects must be named as not checked');
+        assert.deepEqual(reading.tables.map((x) => x.table.name), ['plain']);
+      }
     },
   },
   {

@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { problems, tableId, tableName, type Change, type Compare, type Database, type Reader, type Reading, type ReadOptions, type Row, type TableRef, type TableRows } from '../../src/core/result.ts';
 
 export type Open = (database: Database) => Promise<Reader>;
-export type Comparer = (before: Reading, after: Reading) => readonly Change[];
+export type Comparer = (before: Reading, after: Reading) => { readonly changes: readonly Change[]; readonly notes: readonly string[] };
 
 /** Password of every test user. It must never appear in anything a reader says. */
 export const PASSWORD = 'planted-Pw-7731';
@@ -153,7 +153,7 @@ export function assertChanges(trial: Trial, before: Reading, after: Reading, exp
   const want = expected.map((e) => line(e.kind, ref(trial.db, e.table), e.before, e.after,
     e.kind === 'changed' ? Object.keys(e.after!).filter((c) => e.before![c] !== e.after![c]) : []));
   for (const [name, compare] of trial.comparers) {
-    const got = compare(before, after).map((c) => line(c.kind, c.table, c.before, c.after, c.kind === 'changed' ? c.changedColumns : []));
+    const got = compare(before, after).changes.map((c) => line(c.kind, c.table, c.before, c.after, c.kind === 'changed' ? c.changedColumns : []));
     assert.deepEqual(got.sort(), want.sort(), `wrong changes, compared with ${name}`);
   }
 }
@@ -189,6 +189,6 @@ export async function productComparer(): Promise<[string, Comparer][]> {
     const result = found.value(before, after);
     const seen = [before, after].flatMap((r) => [...r.tables, ...r.notChecked].map((x) => x.table));
     assert.deepEqual(problems(result, seen), []);
-    return result.changes;
+    return result;
   }]];
 }

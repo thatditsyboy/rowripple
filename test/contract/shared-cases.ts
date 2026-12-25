@@ -167,13 +167,21 @@ export const sharedCases: Case[] = [
   {
     name: 'columns added, dropped and renamed between two readings',
     async run(t) {
-      await t.db.run("CREATE TABLE people (id integer PRIMARY KEY, first text, old_age integer, nick text); INSERT INTO people VALUES (1, 'Ann', 40, 'A')");
+      await t.db.run("CREATE TABLE people (id integer PRIMARY KEY, first text, old_age integer, nick text); INSERT INTO people VALUES (1, 'Ann', 40, 'A'), (2, 'Bo', 50, 'B'); CREATE TABLE log (line text); INSERT INTO log VALUES ('same'), ('same')");
       const reader = await t.open();
-      await look(t.db, reader);
-      await t.db.run("ALTER TABLE people DROP COLUMN old_age; ALTER TABLE people RENAME COLUMN nick TO alias; ALTER TABLE people ADD COLUMN city text DEFAULT 'Oslo'");
+      const before = await look(t.db, reader);
+      await t.db.run("UPDATE people SET first = 'Bob', old_age = 51 WHERE id = 2; ALTER TABLE log ADD COLUMN size integer DEFAULT 7; ALTER TABLE people DROP COLUMN old_age; ALTER TABLE people RENAME COLUMN nick TO alias; ALTER TABLE people ADD COLUMN city text DEFAULT 'Oslo'");
       const after = await look(t.db, reader);
       assert.deepEqual(find(t.db, after, 'people')?.columns, ['id', 'first', 'alias', 'city']);
-      assert.deepEqual(rowsOf(t.db, after, 'people'), [['1', 'Ann', 'A', 'Oslo']]);
+      assert.deepEqual([...rowsOf(t.db, after, 'people')].sort(), [['1', 'Ann', 'A', 'Oslo'], ['2', 'Bob', 'B', 'Oslo']]);
+      // Only columns in both readings are compared, so the migration itself changes no row.
+      for (const [name, compare] of t.comparers) {
+        const { changes, notes } = compare(before, after);
+        assert.deepEqual(changes.map((c) => [c.table.name, c.kind, c.key, c.kind === 'changed' && c.changedColumns]), [['people', 'changed', { id: '2' }, ['first']]], `wrong changes after a migration, compared with ${name}`);
+        for (const [table, columns] of [['people', ['old_age', 'nick', 'alias', 'city']], ['log', ['size']]] as const) {
+          for (const column of columns) assert.ok(notes.some((n) => n.includes(table) && n.includes(column) && /not compared/i.test(n)), `no note says that ${table}.${column} was not compared, with ${name}`);
+        }
+      }
     },
   },
   {

@@ -27,9 +27,27 @@ export interface SqliteFaults {
   copiesLinksRaw?: boolean;
   /** Says nothing was found when the file is busy. */
   hidesBusy?: boolean;
+  /** Fails when the file is busy, although it knows the tables. */
+  forgetsKnown?: boolean;
+  /** Passes on SQLite's own error text. */
+  repeatsErrors?: boolean;
+  /** Shows a number and the same digits as text alike. */
+  mixesTypes?: boolean;
+  /** Says nothing about the storage tables of search tables. */
+  forgetsStorage?: boolean;
+  /** Believes a search table that shows its text as missing. */
+  trustsTextless?: boolean;
 }
 
 const id = (name: string): string => `"${name.replaceAll('"', '""')}"`;
+
+/** Text that would look the same as a number, a binary value or quoted text in a column of this type. */
+function confusing(v: string, type: string): boolean {
+  if (/^'*X'([0-9A-F]{2})*'+$/.test(v)) return true;
+  if (/CHAR|CLOB|TEXT/i.test(type)) return false;
+  if (/^'*-?Infinity'*$/.test(v)) return true;
+  return /^(BLOB)?$/i.test(type) && (/^'.*'$/s.test(v) || /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i.test(v));
+}
 
 /** An idle WAL file can only be read without creating files if it is opened as unchangeable. */
 function place(file: string): string | URL {
@@ -44,6 +62,7 @@ export async function openSimpleSqlite(database: Database, faults: SqliteFaults 
   if (database.kind !== 'sqlite') throw new Error('This reader is for SQLite.');
   const { file } = database;
   const open: DatabaseSync[] = [];
+  let known: TableRef[] = [];
 
   const text = (v: unknown): Value => {
     if (v === null) return null;
@@ -52,21 +71,24 @@ export async function openSimpleSqlite(database: Database, faults: SqliteFaults 
   };
 
   /** Node cuts text at a zero character and replaces bytes that are not text, so then the bytes are shown. */
-  const exact = (v: unknown, bytes: unknown): Value => {
+  const exact = (v: unknown, bytes: unknown, type: string): Value => {
     const shown = text(v);
-    if (typeof v !== 'string' || faults.trustsText || Buffer.from(v).toString('hex').toUpperCase() === bytes) return shown;
-    return `${shown} (bytes ${String(bytes)})`;
+    if (typeof v !== 'string') return shown;
+    if (!faults.trustsText && Buffer.from(v).toString('hex').toUpperCase() !== bytes) return `${shown} (bytes ${String(bytes)})`;
+    return !faults.mixesTypes && confusing(v, type) ? `'${v}'` : v;
   };
 
   function readTable(db: DatabaseSync, table: TableRef): TableRows {
     const info = db.prepare(`PRAGMA table_xinfo(${id(table.name)})`).all().filter((c) => c['hidden'] !== 1 && !(faults.forgetsGenerated && c['hidden'] !== 0));
     const columns = info.map((c) => c['name'] as string);
+    const strict = db.prepare('SELECT strict FROM pragma_table_list WHERE schema = \'main\' AND name = ?').get(table.name)!['strict'] === 1;
+    const types = info.map((c) => (strict && c['type'] === 'ANY' ? '' : String(c['type'])));
     const key = info.filter((c) => c['pk'] !== 0).sort((a, b) => Number(a['pk']) - Number(b['pk'])).map((c) => c['name'] as string);
     const list = columns.map((c) => (faults.castsToText ? `CAST(${id(c)} AS text)` : id(c)));
     const query = db.prepare(`SELECT ${[...list, ...columns.map((c) => `hex(${id(c)})`)].join(', ')} FROM ${id(table.name)}`);
     query.setReadBigInts(true);
     query.setReturnArrays(true);
-    return { table, columns, key, rows: (query.all() as unknown as unknown[][]).map((r) => list.map((_, i) => exact(r[i], r[list.length + i]))) };
+    return { table, columns, key, rows: (query.all() as unknown as unknown[][]).map((r) => list.map((_, i) => exact(r[i], r[list.length + i], types[i]!))) };
   }
 
   function readLinks(db: DatabaseSync, tables: readonly TableRows[]): Link[] {
@@ -95,23 +117,36 @@ export async function openSimpleSqlite(database: Database, faults: SqliteFaults 
       try {
         if (faults.leavesMark) db.exec('PRAGMA user_version = 7');
         if (!faults.separateMoments) db.exec('BEGIN');
-        const found = db.prepare("SELECT name, type FROM pragma_table_list WHERE schema = 'main' AND type <> 'shadow' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").all() as { name: string; type: string }[];
+        const found = db.prepare("SELECT name, type FROM pragma_table_list WHERE schema = 'main' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").all() as { name: string; type: string }[];
         const tables: TableRows[] = [];
         const notChecked: NotChecked[] = [];
+        const notes: string[] = [];
+        const storageOf = (name: string): string[] => found.filter((f) => f.type === 'shadow' && f.name.startsWith(`${name}_`)).map((f) => f.name);
         for (const { name, type } of found) {
           const table: TableRef = { schema: null, name };
-          if (type === 'view' || (type === 'virtual' && faults.skipsVirtual)) continue;
+          if (type === 'view' || type === 'shadow' || (type === 'virtual' && faults.skipsVirtual)) continue;
           if (muted.has(tableId(table))) notChecked.push({ table, code: 'muted', reason: 'muted by you' });
           else {
-            try { tables.push(readTable(db, table)); } catch { notChecked.push({ table, code: 'failed', reason: 'it could not be read' }); }
+            const storage = type === 'virtual' && !faults.forgetsStorage ? storageOf(name) : [];
+            try {
+              const { sql } = db.prepare('SELECT sql FROM main.sqlite_schema WHERE name = ?').get(name) as { sql: string };
+              if (type === 'virtual' && !faults.trustsTextless && /content\s*=\s*(''|"")/i.test(sql)) throw new Error('It keeps no text.');
+              tables.push(readTable(db, table));
+              if (storage.length > 0) notes.push(`${storage.join(', ')} belong to the search table ${name}.`);
+            } catch {
+              for (const t of [name, ...storage]) notChecked.push({ table: { schema: null, name: t }, code: 'failed', reason: 'it could not be read' });
+            }
           }
           if (faults.separateMoments) await nextTurn();
         }
         const links = readLinks(db, tables);
-        return { database: 'sqlite', at, tables, notChecked, links, views: found.filter((f) => f.type === 'view').map((f) => ({ schema: null, name: f.name })), notes: [] };
+        known = [...tables, ...notChecked].map((x) => x.table);
+        return { database: 'sqlite', at, tables, notChecked, links, views: found.filter((f) => f.type === 'view').map((f) => ({ schema: null, name: f.name })), notes };
       } catch (error) {
         if (faults.hidesBusy) return { database: 'sqlite', at, tables: [], notChecked: [], links: [], views: [], notes: [] };
-        throw error;
+        if (faults.repeatsErrors) throw error;
+        if (known.length === 0 || faults.forgetsKnown) throw new Error('Another program is using the database file, so try again in a moment.');
+        return { database: 'sqlite', at, tables: [], notChecked: known.map((table) => ({ table, code: 'locked', reason: 'another program has locked the file' })), links: [], views: [], notes: [] };
       } finally {
         if (!faults.staysOpen) { open.pop(); db.close(); }
       }

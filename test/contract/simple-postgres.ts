@@ -41,6 +41,12 @@ export interface PostgresFaults {
   failsAltogether?: boolean;
   /** Lets the environment supply what is missing. */
   usesEnvironment?: boolean;
+  /** Shows booleans as Postgres sends them: t and f. */
+  shortBooleans?: boolean;
+  /** Waits for the lock of a table that was asked for by name as long as it takes. */
+  waitsWhenAsked?: boolean;
+  /** Says nothing about large objects. */
+  forgetsLargeObjects?: boolean;
   /** Lists the extra link entries Postgres keeps for partitions. */
   repeatsLinks?: boolean;
   /** Reads the columns of a table that the user may see, and says nothing about the rest. */
@@ -49,6 +55,7 @@ export interface PostgresFaults {
 
 type Rel = TableRef & { oid: string; kind: string; temporary: boolean; partition: boolean; policies: boolean; protectedRows: boolean; columns: string[]; allowed: string[]; key: string[] };
 const id = pg.escapeIdentifier;
+const BOOLEAN = 16;
 
 const RELATIONS = `SELECT c.oid::text AS oid, n.nspname AS schema, c.relname AS name, c.relkind AS kind, c.relispartition AS partition,
     c.relpersistence = 't' AS temporary, pg_catalog.row_security_active(c.oid) AS policies, c.relrowsecurity AS "protectedRows",
@@ -95,7 +102,7 @@ export async function openSimplePostgres(database: Database, faults: PostgresFau
   if (!faults.acceptsHiddenRows) settings.push('row_security = off');
   for (const s of settings) await client.query(`SET ${s}`);
 
-  const raw = { getTypeParser: () => (text: string) => text } as unknown as pg.CustomTypesConfig;
+  const raw = { getTypeParser: (type: number) => (text: string) => (type !== BOOLEAN || faults.shortBooleans ? text : text === 't' ? 'true' : 'false') } as unknown as pg.CustomTypesConfig;
 
   async function readTable(rel: Rel): Promise<TableRows> {
     const columns = faults.skipsForbiddenColumns ? rel.allowed : rel.columns;
@@ -133,6 +140,8 @@ export async function openSimplePostgres(database: Database, faults: PostgresFau
       }
       await client.query(faults.keepsLocks ? 'RELEASE SAVEPOINT one_table' : 'ROLLBACK TO SAVEPOINT one_table');
     }
+    const { rowCount } = await client.query('SELECT FROM pg_catalog.pg_largeobject_metadata LIMIT 1');
+    if (rowCount && !faults.forgetsLargeObjects) notChecked.push({ table: { schema: 'pg_catalog', name: 'pg_largeobject' }, code: 'unsupported', reason: 'large objects are not compared' });
     const stale = (await client.query(REPLACED)).rowCount! > 0;
     const links = linkRows.filter((l) => l['own'] || faults.repeatsLinks).map((l): Link => ({
       from: { schema: l['from_schema']!, name: l['from_name']! }, fromColumns: l['from_columns']!, to: { schema: l['to_schema']!, name: l['to_name']! }, toColumns: l['to_columns']!,
@@ -145,6 +154,7 @@ export async function openSimplePostgres(database: Database, faults: PostgresFau
   return {
     async read(options = {}) {
       muted = new Set(options.muted?.map(tableId));
+      if (faults.waitsWhenAsked && options.noTimeLimit?.length) await client.query('SET lock_timeout = 0');
       for (let tries = 1; ; tries++) {
         const { reading, stale } = await attempt().catch(async (error: unknown) => { await client.query('ROLLBACK').catch(() => {}); throw error; });
         if (!faults.staysOpen) await client.query('COMMIT');

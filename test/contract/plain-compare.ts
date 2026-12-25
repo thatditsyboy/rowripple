@@ -2,22 +2,29 @@
  * A small comparer written only for these tests, from the rules in `src/core/result.ts`. It is kept
  * apart from the product's comparer, so that one mistake can't hide in both.
  */
-import { tableId, type Change, type Reading, type Row, type TableRows } from '../../src/core/result.ts';
+import { tableId, tableName, type Change, type Row, type TableRows } from '../../src/core/result.ts';
+import type { Comparer } from './harness.ts';
 
 const toRow = (t: TableRows, values: readonly (string | null)[]): Row => Object.fromEntries(t.columns.map((c, i) => [c, values[i]!]));
 const identity = (row: Row, columns: readonly string[]): string => JSON.stringify(columns.map((c) => row[c]));
 
-export function plainCompare(before: Reading, after: Reading): Change[] {
+export const plainCompare: Comparer = (before, after) => {
+  const notes: string[] = [];
   const unread = new Set([...before.notChecked, ...after.notChecked].map((n) => tableId(n.table)));
   const ids = new Set([...before.tables, ...after.tables].map((t) => tableId(t.table)).filter((id) => !unread.has(id)));
-  return [...ids].flatMap((id) => compareTable(
+  const changes = [...ids].flatMap((id) => compareTable(
     before.tables.find((t) => tableId(t.table) === id),
     after.tables.find((t) => tableId(t.table) === id),
+    notes,
   ));
-}
+  return { changes, notes };
+};
 
-function compareTable(old: TableRows | undefined, now: TableRows | undefined): Change[] {
-  const { table, columns, key } = (now ?? old)!;
+function compareTable(old: TableRows | undefined, now: TableRows | undefined, notes: string[]): Change[] {
+  const { table, key, columns: all } = (now ?? old)!;
+  const lone = old && now ? [...old.columns.filter((c) => !now.columns.includes(c)), ...now.columns.filter((c) => !old.columns.includes(c))] : [];
+  if (lone.length > 0) notes.push(`${tableName(table)}: ${lone.join(', ')} was added or dropped, and not compared.`);
+  const columns = all.filter((c) => !lone.includes(c));
   const oldRows = old?.rows.map((r) => toRow(old, r)) ?? [];
   const nowRows = now?.rows.map((r) => toRow(now, r)) ?? [];
 

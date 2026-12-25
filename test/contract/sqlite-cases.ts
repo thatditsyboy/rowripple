@@ -2,24 +2,39 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import type { Reading } from '../../src/core/result.ts';
 import { added, assertNotChecked, changed, find, look, observe, read, rowsOf, sleep, within, type Case } from './harness.ts';
 import { assertLinks } from './shared-cases.ts';
 import type { SqliteDb } from './sqlite-db.ts';
 
 type SqliteCase = Case<SqliteDb>;
 
-/** Declared type, value before, value after, and their text where SQLite leaves no doubt about it. */
-const VALUES: [type: string, before: string, after: string, text?: [string, string]][] = [
+/** Declared type, value before, value after, and their text where it is fixed. */
+type Sample = [type: string, before: string, after: string, text?: [string, string]];
+const VALUES: Sample[] = [
   ['integer', '9223372036854775806', '9223372036854775807', ['9223372036854775806', '9223372036854775807']],
   ['real', '1.5', '-2.25', ['1.5', '-2.25']],
   ['real', '0.3', '0.30000000000000004'],
   ['real', '9e999', '-9e999'],
-  ['blob', "x'00ff'", "x'00fe'"],
+  ['blob', "x'00ff'", "x'00fe'", ["X'00FF'", "X'00FE'"]],
   ['blob', "x''", 'NULL'],
   ['text', "'a' || char(0) || 'b'", "'a' || char(0) || 'c'"],
   ['text', "CAST(x'61ff' AS text)", "CAST(x'61fe' AS text)"],
-  ['', "'any type'", '42', ['any type', '42']],
+  // SQLite keeps the type of each value. In a column that allows several, a change of type is a change.
+  ...['', 'blob'].flatMap((type): Sample[] => [
+    [type, "'any type'", '42', ['any type', '42']],
+    [type, '42', "'42'", ['42', "'42'"]],
+    [type, "'1.5'", '1.5', ["'1.5'", '1.5']],
+    [type, "'-7'", '-7', ["'-7'", '-7']],
+    [type, '1', '1.0'],
+    [type, "'42'", "'''42'''"],
+    [type, "x'00ff'", "'X''00FF'''"],
+    [type, "x'3432'", "'42'", ["X'3432'", "'42'"]],
+    [type, 'NULL', "'NULL'"],
+  ]),
+  ['text', "'42'", "'42.0'", ['42', '42.0']],
+  ['text', "x'00ff'", "'X''00FF'''"],
+  ['real', '9e999', "'Inf'"],
+  ['real', '9e999', "'Infinity'"],
   ['datetime', "'2026-01-02 03:04:05'", "'2026-01-02 03:04:06'", ['2026-01-02 03:04:05', '2026-01-02 03:04:06']],
 ];
 
@@ -67,14 +82,37 @@ export const sqliteCases: SqliteCase[] = [
     },
   },
   {
-    name: 'a search table is read or named',
+    name: 'a number and the same digits as text differ, also as keys and in a strict table',
+    async run(t) {
+      await t.db.run("CREATE TABLE loose (k PRIMARY KEY, v); INSERT INTO loose VALUES (42, 'n'), ('42', 't'); CREATE TABLE exact (id integer PRIMARY KEY, v any) STRICT; INSERT INTO exact VALUES (1, 42)");
+      await observe(t, "UPDATE loose SET v = 'changed' WHERE k = '42'; UPDATE exact SET v = '42'", [
+        changed('loose', { k: "'42'", v: 't' }, { k: "'42'", v: 'changed' }), changed('exact', { id: '1', v: '42' }, { id: '1', v: "'42'" }),
+      ]);
+    },
+  },
+  {
+    name: 'a search table is read, and a note explains its storage tables',
     async run(t) {
       await t.db.run('CREATE VIRTUAL TABLE pages USING fts5(body); CREATE TABLE plain (id integer)');
       const reader = await t.open();
       await look(t.db, reader);
       await t.db.run("INSERT INTO pages VALUES ('hello')");
       const after = await look(t.db, reader);
-      if (find(t.db, after, 'pages')) assert.deepEqual(rowsOf(t.db, after, 'pages'), [['hello']]);
+      assert.deepEqual(rowsOf(t.db, after, 'pages'), [['hello']]);
+      assert.ok(after.notes.some((n) => n.includes('pages') && /belong/i.test(n)), 'no note says that the storage tables belong to pages');
+      const listed = [...after.tables, ...after.notChecked].map((x) => x.table.name).filter((n) => n.startsWith('pages_'));
+      assert.deepEqual(listed, [], 'storage tables are listed next to the search table they belong to');
+    },
+  },
+  {
+    name: 'a search table that can not be read is named, and so are its storage tables',
+    async run(t) {
+      // The first has lost the table that holds its text. The second never keeps its text, and shows it as missing.
+      await t.db.run("CREATE VIRTUAL TABLE lost USING fts5(body, content='gone'); CREATE VIRTUAL TABLE textless USING fts5(body, content=''); INSERT INTO textless (rowid, body) VALUES (1, 'hello')");
+      const reading = await look(t.db, await t.open());
+      const storage = (await t.db.known()).mayAlsoList.filter((x) => /^(lost|textless)_/.test(x.name));
+      assert.ok(storage.length >= 6, 'SQLite made no storage tables, so this proves nothing');
+      for (const table of ['lost', 'textless', ...storage]) assertNotChecked(t.db, reading, table);
     },
   },
   {
@@ -127,22 +165,38 @@ export const sqliteCases: SqliteCase[] = [
 ];
 
 /** Only in the older journal mode can a writer keep readers out completely. */
-export const sqliteBusyCase: SqliteCase = {
-  name: 'a file held by another program is never shown as empty',
-  async run(t) {
-    await t.db.run('CREATE TABLE plain (id integer); INSERT INTO plain VALUES (1)');
-    const reader = await t.open();
-    await look(t.db, reader);
-    const other = await t.db.session();
-    try {
-      await other.run('BEGIN EXCLUSIVE; INSERT INTO plain VALUES (2)');
-      const reading = await within(15_000, 'a reading of a busy file', reader.read()).catch((error: Error): Reading | undefined => {
-        if (error instanceof assert.AssertionError) throw error;
-        return undefined;
-      });
-      if (reading) assertNotChecked(t.db, reading, 'plain');
-      await other.run('COMMIT');
-    } finally { await other.close(); }
-    assert.equal(rowsOf(t.db, await look(t.db, reader), 'plain').length, 2);
+export const sqliteBusyCases: SqliteCase[] = [
+  {
+    name: 'a file held by another program: the tables known from before are named as not checked',
+    async run(t) {
+      await t.db.run('CREATE TABLE plain (id integer); INSERT INTO plain VALUES (1); CREATE TABLE more (id integer)');
+      const reader = await t.open();
+      await look(t.db, reader);
+      const other = await t.db.session();
+      try {
+        await other.run('BEGIN EXCLUSIVE; INSERT INTO plain VALUES (2)');
+        for (const options of [{}, { noTimeLimit: [{ schema: null, name: 'plain' }] }]) {
+          const reading = await read(reader, options);
+          assert.deepEqual(reading.tables, []);
+          for (const table of ['plain', 'more']) assertNotChecked(t.db, reading, table);
+        }
+        await other.run('COMMIT');
+      } finally { await other.close(); }
+      assert.equal(rowsOf(t.db, await look(t.db, reader), 'plain').length, 2);
+    },
   },
-};
+  {
+    name: 'a file held by another program from the start fails with one plain sentence',
+    async run(t) {
+      await t.db.run('CREATE TABLE plain (id integer)');
+      const other = await t.db.session();
+      try {
+        await other.run('BEGIN EXCLUSIVE');
+        const outcome = await within(15_000, 'a reading of a busy file', t.open().then((r) => r.read()).then(() => undefined, (error: Error) => error));
+        assert.ok(outcome, 'a reading that could not see any table must fail');
+        assert.match(outcome.message, /^[A-Z][^\n.!?]{15,200}\.$/, 'the error is not one plain sentence');
+        assert.doesNotMatch(outcome.message, /SQLITE|database is locked/i, "the error repeats SQLite's own words");
+      } finally { await other.close(); }
+    },
+  },
+];
