@@ -13,7 +13,8 @@ const ROOT = path.resolve(import.meta.dirname, '../..');
 const MAIN = path.join(ROOT, 'src/cli/main.ts');
 const read = (file: string): string => readFileSync(path.join(ROOT, file), 'utf8');
 const README = read('README.md');
-const DOCUMENTS = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'docs/json.md'];
+const DOCUMENTS = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'docs/json.md', 'skills/rowripple/SKILL.md'];
+const SKILL = read('skills/rowripple/SKILL.md');
 
 const PICTURES = 'https://raw.githubusercontent.com/thatditsyboy/rowripple/main/';
 
@@ -46,7 +47,9 @@ const TRIED = [
   'npx rowripple run --db ./app.db -- npm test',
   'npx rowripple run --yes --json changes.json -- npm test',
 ];
-test('every command in the README is tried below', () => assert.deepEqual(blocks(README, 'sh'), TRIED));
+/** Installs the skill with somebody else's tool, so it is not tried here. */
+const INSTALL_SKILL = 'npx skills add thatditsyboy/rowripple';
+test('every command in the README is tried below', () => assert.deepEqual(blocks(README, 'sh').filter((c) => c !== INSTALL_SKILL), TRIED));
 
 const unix = { skip: process.platform === 'win32' ? 'the commands are tried in a Unix shell' : false };
 
@@ -62,7 +65,7 @@ function app(t: TestContext, change: string): { folder: string; shell(command: s
   db.close();
   writeFileSync(path.join(folder, 'change.mjs'), `import { DatabaseSync } from 'node:sqlite'; new DatabaseSync('app.db').exec(${JSON.stringify(change)});`);
   writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ scripts: { test: 'node change.mjs' } }));
-  writeFileSync(path.join(folder, 'npx'), `#!/bin/sh\n[ "$1" = rowripple ] || exit 99\nshift\nexec "${process.execPath}" "${MAIN}" "$@"\n`);
+  writeFileSync(path.join(folder, 'npx'), `#!/bin/sh\n[ "$1" = -y ] && shift\n[ "$1" = rowripple ] || exit 99\nshift\nexec "${process.execPath}" "${MAIN}" "$@"\n`);
   chmodSync(path.join(folder, 'npx'), 0o755);
   const { DATABASE_URL: _, ...rest } = process.env;
   const env = { ...rest, PATH: `${folder}:${path.dirname(process.execPath)}:${process.env['PATH']}` };
@@ -83,6 +86,44 @@ test('the command for AI tools works without a terminal, and gives the JSON of d
   assert.equal(status, 0, stderr);
   const timeless = (json: string): unknown => ({ ...JSON.parse(json) as object, from: 0, to: 0 });
   assert.deepEqual(timeless(readFileSync(path.join(folder, 'changes.json'), 'utf8')), timeless(blocks(read('docs/json.md'), 'json')[0]!));
+});
+
+test('the skill has the form that AI tools read', () => {
+  const [, head, body] = /^---\n([^]*?)\n---\n([^]*)$/.exec(SKILL)!;
+  const fields = Object.fromEntries(head!.split('\n').map((line) => [line.slice(0, line.indexOf(': ')), line.slice(line.indexOf(': ') + 2)]));
+  assert.deepEqual(Object.keys(fields), ['name', 'description', 'license', 'compatibility']);
+  assert.equal(fields['name'], 'rowripple', 'the name must be that of the folder');
+  assert.ok(fields['description']!.length <= 1024 && fields['compatibility']!.length <= 500);
+  // ": " and " #" would need quotes in YAML.
+  for (const value of Object.values(fields)) assert.doesNotMatch(value, /: | #|^["'[{>|*&!%@`]/);
+  assert.ok(body!.split('\n').length < 500);
+});
+
+test('every command in the skill does what the skill says', unix, async (t) => {
+  const [find, run, sqlite, click, json, ...more] = blocks(SKILL, 'sh');
+  assert.deepEqual(more, []);
+  assert.equal(click, TRIED[1]);
+  const { folder, shell } = app(t, ADD_AND_PAY);
+  const env = { DATABASE_URL: './app.db' };
+  // Nothing is read, and the command is not started, before somebody agrees.
+  const found = shell(find!.replace('true', 'touch started'), env);
+  assert.equal(found.status, 70);
+  assert.match(found.stderr, /Found in DATABASE_URL: SQLite file app\.db\./);
+  assert.ok(!existsSync(path.join(folder, 'started')));
+
+  const shown = shell(run!, env);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.ok(shown.stderr.includes(blocks(SKILL, 'text')[0]!), shown.stderr);
+  const named = shell(sqlite!);
+  assert.equal(named.status, 0, named.stderr);
+  assert.match(named.stderr, /orders: 1 added/);
+
+  const file = path.join(folder, 'result.json');
+  const written = shell(json!.replace('/tmp/rowripple-changes.json', file), env);
+  assert.equal(written.status, 0, written.stderr);
+  const result = JSON.parse(readFileSync(file, 'utf8'));
+  for (const field of ['changes', 'notChecked', 'findings']) assert.ok(Array.isArray(result[field]), field);
+  for (const field of ['table', 'kind', 'key', 'before', 'after']) assert.ok(field in result.changes[0], field);
 });
 
 test('`npx rowripple` finds the address in .env, and reads nothing before somebody agrees', unix, async (t) => {

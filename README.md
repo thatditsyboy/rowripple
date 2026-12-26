@@ -98,13 +98,27 @@ orders: 1 added, 1 changed
 
 Your command's exit code is kept. For rows that are saved late, add `--settle 3` to read again after 3 seconds.
 
-**For AI coding tools**, write the result as [JSON](docs/json.md):
+## Use it from Claude Code, Codex and other AI tools
+
+RowRipple comes with a [skill](skills/rowripple/SKILL.md): instructions that teach an AI coding tool when and how to use it. Add it to your project:
+
+```sh
+npx skills add thatditsyboy/rowripple
+```
+
+Then ask in your own words, for example: "Which rows does placing an order change? Does it save anything twice?"
+
+- **It asks first.** The skill tells the AI tool to name the database and wait for your yes.
+- **The AI tool sees real values** from the rows that changed, so use a development database.
+- **By hand:** copy the folder `skills/rowripple` to `.claude/skills/` for Claude Code, or to `.agents/skills/` for Codex. The installer above is [a separate open-source tool](https://github.com/vercel-labs/skills) with its own anonymous usage statistics. `DISABLE_TELEMETRY=1` turns them off.
+
+In a script, write the result as [JSON](docs/json.md):
 
 ```sh
 npx rowripple run --yes --json changes.json -- npm test
 ```
 
-`--yes` takes the database that RowRipple finds, if there is only one. The AI tool will see real values from your database. Don't put a password after `--db`: other users of the computer can see it while RowRipple runs.
+`--yes` takes the database that RowRipple finds, if there is only one. Don't put a password after `--db`: other users of the computer can see it while RowRipple runs.
 
 ## Share a report
 
