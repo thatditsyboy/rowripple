@@ -1,6 +1,6 @@
 import net from 'node:net';
 import type { Client, ClientConfig, DatabaseError } from 'pg';
-import type { PostgresDatabase } from '../../core/result.ts';
+import { NoRoom, type PostgresDatabase } from '../../core/result.ts';
 import { RowGuard, type Source } from './guard.ts';
 
 const CONNECT_MS = 8000;
@@ -122,7 +122,7 @@ export async function connect(database: PostgresDatabase, host: string): Promise
   } catch (error) {
     const e = isLate ? new NoAnswer('', { cause: error }) : error;
     if (isLate) client.connection.stream.destroy(); else await client.end().catch(() => {});
-    throw new Error(explain(e, database, host), { cause: e });
+    throw new (codeOf(e) === '53300' ? NoRoom : Error)(explain(e, database, host), { cause: e });
   } finally { clearTimeout(timer); }
 }
 

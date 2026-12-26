@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { Value } from '../../core/result.ts';
+import { NoRoom, type Value } from '../../core/result.ts';
 import type { Source } from './catalog.ts';
 import { codeOf, type LocalClient } from './connection.ts';
 import { GaveWay, type Courtesy } from './courtesy.ts';
@@ -113,7 +113,7 @@ export async function readRows(client: LocalClient, source: Source, room: Room, 
   // This fails, and ends the reading, if the connection is gone.
   await leaveTable(client);
   if (failure === undefined) return rows;
-  if (failure instanceof GaveWay) throw failure;
+  if (failure instanceof GaveWay || failure instanceof NoRoom) throw failure;
   room.release(start);
   if (codeOf(failure) === '57014') throw ends.late;
   throw asObstacle(failure);

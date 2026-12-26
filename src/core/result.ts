@@ -184,13 +184,14 @@ export interface ReadOptions {
  * - A table that can't be read becomes a `notChecked` entry. Only a lost connection makes `read` fail.
  */
 export interface Reader {
+  /** Can fail with `NoRoom`. */
   read(options?: ReadOptions): Promise<Reading>;
   /** Not every database has one. Without it, a session reads on request or on a timer. Can fail with `NoRoom`. */
   openSignal?(): Promise<ActivitySignal>;
   close(): Promise<void>;
 }
 
-/** The database has no connection to spare. Staying connected could make the app's next one fail. */
+/** The database has no connection to spare. Using the last one could make the app's next one fail. */
 export class NoRoom extends Error {}
 
 /** Tells only WHEN to read. What changed always comes from two full readings. */

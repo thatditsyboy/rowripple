@@ -48,6 +48,7 @@ For a pipe, start a shell yourself: -- sh -c "a | b"
   --json <file>       also write the whole result as JSON, with real values
   --json -            write it to standard output; what the command prints there
                       then goes to standard error
+  --use-last-connection  read even if Postgres has only one connection free
   --settle <seconds>  read again after this wait, and mark what was saved late
 
 Exit code: the one of the command.

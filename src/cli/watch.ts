@@ -4,17 +4,15 @@ import { openPostgres } from '../readers/postgres/index.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
 import { startSession, TIMING } from '../session/index.ts';
 import { openBrowser } from './browser.ts';
+import { whenStopped } from './stop.ts';
 
 /**
  * Runs until Ctrl+C. Fails with one plain sentence if the database can't be opened or read.
- * `patientWith` names tables that may take as long as they need.
+ * `patientWith` names tables that may take as long as they need. `mayTakeLast`: also use the last free connection.
  */
-export async function watch(database: Database, patientWith: readonly string[] = []): Promise<void> {
-  const reader = database.kind === 'postgres' ? await openPostgres(database) : await openSqlite(database);
-  const stopped = new Promise<'stopped'>((resolve) => {
-    // Once: a second Ctrl+C ends the program at once, should closing ever hang.
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve('stopped'));
-  });
+export async function watch(database: Database, patientWith: readonly string[] = [], mayTakeLast = false): Promise<void> {
+  const reader = database.kind === 'postgres' ? await openPostgres(database, undefined, mayTakeLast) : await openSqlite(database);
+  const stopped = whenStopped();
   const session = startSession(reader, TIMING, patientWith);
   let page: Page | undefined;
   let forgetFile = (): void => {};

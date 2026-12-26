@@ -27,7 +27,7 @@ async function others(args: readonly string[]): Promise<number> {
     if (command === 'help') return say(HELP);
     if (command === 'limits') return say(limitsText());
     if (command === 'demo') { await demo(); return 0; }
-    if (command === undefined) return live(values.db, values.table ?? []);
+    if (command === undefined) return live(values.db, values.table ?? [], values['use-last-connection']);
   }
   // The address is not repeated: it can hold a password.
   if (/:\/\/|\.(?:db|sqlite3?)$/i.test(command ?? '')) throw new Error('To name a database, write --db before it, as in: npx rowripple --db postgres://dev@localhost:5432/shop');
@@ -36,17 +36,17 @@ async function others(args: readonly string[]): Promise<number> {
 
 function readOptions(args: readonly string[]) {
   try {
-    return parseArgs({ args: [...args], allowPositionals: true, options: { db: { type: 'string' }, table: { type: 'string', multiple: true }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
+    return parseArgs({ args: [...args], allowPositionals: true, options: { db: { type: 'string' }, table: { type: 'string', multiple: true }, 'use-last-connection': { type: 'boolean' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } } });
   } catch {
     // Node's message can repeat an address with its password.
     throw new Error('RowRipple does not know one of these options, or a value is missing after it. For the list: npx rowripple --help');
   }
 }
 
-async function live(db: string | undefined, tables: readonly string[]): Promise<number> {
+async function live(db: string | undefined, tables: readonly string[], mayTakeLast?: boolean): Promise<number> {
   const database = await chooseDatabase({ db });
   if (!database) return 1; // chooseDatabase has said why
-  await watch(database, tables);
+  await watch(database, tables, mayTakeLast);
   return 0;
 }
 

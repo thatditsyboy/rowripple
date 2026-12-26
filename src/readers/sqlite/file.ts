@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -51,9 +51,9 @@ export function locate(file: string): string {
   let real: string;
   try { real = realpathSync(file); } catch { throw new Error(`There is no database file at ${file}. Check the path, or start the app so that it creates the file.`); }
   if (!statSync(real).isFile()) throw new Error(`${file} is not a file. Give the path of the SQLite file itself.`);
-  // SQLite would wait for ever for something to come out of a pipe.
+  // SQLite would wait for ever for something to come out of a pipe. On Windows it would follow a link.
   for (const side of [`${real}-journal`, `${real}-wal`, `${real}-shm`]) {
-    if (stat(side)?.isFile() === false) throw new Error(`${side} is not an ordinary file, so the database can't be opened safely. Remove it, then try again.`);
+    if (lstatSync(side, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`${side} is not an ordinary file, so the database can't be opened safely. Remove it, then try again.`);
   }
   return real;
 }

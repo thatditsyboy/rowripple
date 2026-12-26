@@ -14,7 +14,7 @@ export type Next =
 
 const USE_DB = 'npx rowripple --db postgres://USER:PASSWORD@localhost:5432/NAME';
 
-const PASTE = 'Paste the address of the local database to read (it stays hidden), or press Enter to stop: ';
+const PASTE = 'Paste the address of the local database, such as\npostgres://USER:PASSWORD@localhost:5432/NAME (it stays hidden), or press Enter to stop: ';
 
 /** A choice of one key, on one screen. */
 const MOST_CHOICES = 9;

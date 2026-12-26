@@ -1,8 +1,9 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { tableId, type NotChecked, type Reader, type Reading, type TableRef } from '../core/result.ts';
+import { NoRoom, tableId, type NotChecked, type Reader, type Reading, type TableRef } from '../core/result.ts';
 import { ActionLog, trusted, type Action } from './action.ts';
 import { followSignal } from './activity.ts';
 import { mustExist, tablesCalled } from './named.ts';
+import { readWithRoom } from './room.ts';
 
 export type { Action } from './action.ts';
 
@@ -39,6 +40,7 @@ export interface SessionState {
   /**
    * What makes RowRipple read by itself. `off`: only "Check now" does. `lost`: trying to get the signal back.
    * `crowded`: it left the last free connection to the app, and looks now and then whether there are more.
+   * Until then a reading fails, unless the reader was told that it may use the last one.
    */
   readonly watching: 'signal' | 'timer' | 'lost' | 'crowded' | 'off';
   readonly reading: boolean;
@@ -109,19 +111,22 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
    * `isStart`: this reading becomes a starting point. `skipped`: tables past a limit that are not worth
    * another try now, because each can cost seconds.
    */
-  const read = async (isStart: boolean, skipped: readonly NotChecked[] = []): Promise<Reading> => {
+  const read = async (isStart: boolean, skipped: readonly NotChecked[] = [], isPatient = false): Promise<Reading> => {
     const pending = firstMove;
     // Cleared before reading: what moves during a reading may be too late for it, and needs another one.
     firstMove = null;
     const began = performance.now();
     set({ reading: true });
     try {
-      const reading = withReasons(await reader.read({ muted: [...state.muted, ...skipped.map((n) => n.table)], noTimeLimit }), skipped, state.muted);
+      const options = { muted: [...state.muted, ...skipped.map((n) => n.table)], noTimeLimit };
+      const reading = withReasons(await (isPatient ? readWithRoom(reader, options, timing.retry, stop.signal) : reader.read(options)), skipped, state.muted);
       set({ reading: false, error: null });
       return reading;
     } catch (e) {
       firstMove ??= pending;
-      set({ reading: false, error: e instanceof Error ? e.message : 'The database could not be read. Try again.' });
+      // The state `crowded` says it all, and ends by itself.
+      if (e instanceof NoRoom && state.phase === 'ready') set({ reading: false, watching: 'crowded' });
+      else set({ reading: false, error: e instanceof Error ? e.message : 'The database could not be read. Try again.' });
       throw e;
     } finally {
       took = performance.now() - began;
@@ -156,10 +161,14 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   };
   /** One half of the quiet watch. Returns the reading at its end and the tables that changed in it. */
   const quietHalf = async (from: Reading, skipped: readonly NotChecked[] = []): Promise<{ end: Reading; changed: Set<string> }> => {
+    // Each reading would take the last connection from the app.
+    if (state.watching === 'crowded') return { end: from, changed: new Set() };
     // One look more than half: a save in the last moment must be noticed before the half ends.
     await sleep(timing.quietWatch / 2 + timing.look);
     if (firstMove === null && state.watching === 'signal') return { end: from, changed: new Set() };
-    const end = await read(true, skipped);
+    let end: Reading;
+    // Then this table or that may count as the user's own change. Better than not starting at all.
+    try { end = await read(true, skipped); } catch (e) { if (e instanceof NoRoom) { set({ error: null }); return { end: from, changed: new Set() }; } throw e; }
     let changed = new Set<string>();
     try { changed = new Set(trusted(from, end).changes.map((c) => tableId(c.table))); } catch { /* the first result will say so */ }
     return { end, changed };
@@ -174,7 +183,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
         found: () => set({ watching: 'signal' }),
       }, timing, sleep, stop.signal);
     }
-    const opening = await read(true);
+    const opening = await read(true, [], true);
     mustExist(patientWith, opening);
     const first = await quietHalf(opening);
     // Two tries are enough before the first click. "Start next action" tries again.

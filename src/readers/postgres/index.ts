@@ -1,11 +1,11 @@
 import { getHeapStatistics } from 'node:v8';
-import { tableId, type ActivitySignal, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
+import { NoRoom, tableId, type ActivitySignal, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
 import { readCatalog, type Source } from './catalog.ts';
 import { codeOf, connect, connectToFirst, inReading, type LocalClient } from './connection.ts';
 import { Courtesy, GaveWay } from './courtesy.ts';
 import { Obstacle, ReadAgain } from './obstacle.ts';
 import { Clock, readRows, Room, sizeOnDisk, type Limits } from './rows.ts';
-import { lookOn, visits } from './signal.ts';
+import { lookOn, mayStay, visits } from './signal.ts';
 
 /**
  * On a busy laptop, a million rows of ordinary width take 1 to 2 seconds, and more than 3 on an overloaded one.
@@ -21,15 +21,19 @@ const POOLED = 'This address belongs to a connection pooler. If the pooler has f
  * RowRipple never has two connections at a time, because the app may need the second one. While a signal is
  * open, readings use its connection. Without one, each reading has its own: an idle connection that nobody
  * looks after would stop the app from recreating its database.
+ *
+ * It never reads on the last free connection either, and fails with `NoRoom` instead. With `mayTakeLast`,
+ * it does so only for as long as a reading takes: the signal never keeps the last one.
  */
-export async function openPostgres(database: PostgresDatabase, limits: Limits = LIMITS): Promise<Reader & { openSignal(): Promise<ActivitySignal> }> {
+export async function openPostgres(database: PostgresDatabase, limits: Limits = LIMITS, mayTakeLast = false): Promise<Reader & { openSignal(): Promise<ActivitySignal> }> {
   const { client: first, host } = await connectToFirst(database);
   const { isPooled } = first;
-  await first.end();
+  const sparesLast = !mayTakeLast && !isPooled;
+  try { await mayStay(first, sparesLast); } catch (e) { if (e instanceof NoRoom) throw e; } finally { await first.end().catch(() => {}); }
   const open = new Set<LocalClient>();
   let closed = false;
   /** The connection of the signal, if one is open, and how to look on it. */
-  let kept: { readonly client: LocalClient; look(): Promise<string> } | null = null;
+  let kept: { readonly client: LocalClient; look(): Promise<string>; gone: Error } | null = null;
 
   let queue: Promise<unknown> = Promise.resolve();
   let isReading = false;
@@ -50,21 +54,28 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
     const client = await connectOnce();
     try { return await use(client); } finally { await client.end().catch(() => {}); }
   };
-  const letGo = (): void => { kept?.client.connection.stream.destroy(); kept = null; };
+  /** The signal passes on `why` at its next look. */
+  const letGo = (why: unknown): void => {
+    if (!kept) return;
+    if (why instanceof NoRoom) kept.gone = why;
+    kept.client.connection.stream.destroy();
+    kept = null;
+  };
 
   const attempt = async (options: ReadOptions, isLast: boolean): Promise<Reading> => {
     // A connection that died in its sleep would keep a reading waiting. A look gives up soon.
-    await kept?.look().catch(letGo);
+    await kept?.look().catch((e: unknown) => { letGo(e); if (e instanceof NoRoom && sparesLast) throw e; });
     const use = async (client: LocalClient): Promise<Reading> => {
       try {
-        return await inReading(client, () => readOnce(client, options, new Room(limits.memory), new Clock(limits), isLast));
+        return await inReading(client, () => readOnce(client, options, new Room(limits.memory), new Clock(limits), isLast, sparesLast));
       } catch (e) {
         if (e instanceof ReadAgain) {
           // Lets go of all locks at once, so that the app can go on.
-          if (kept) await client.query('ROLLBACK').catch(letGo);
+          await client.query('ROLLBACK').catch(letGo);
           throw e;
         }
-        letGo();
+        letGo(e);
+        if (e instanceof NoRoom) throw e;
         throw new Error(closed ? 'The reading was stopped.' : whyStopped(e), { cause: e });
       }
     };
@@ -83,7 +94,7 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
     openSignal: () => inTurn(async () => {
       if (isPooled) return visits((use) => inTurn(() => borrow(use)));
       const client = await connectOnce();
-      const mine = { client, look: lookOn(client) };
+      const mine = { client, look: lookOn(client), gone: new Error('the connection is gone') };
       kept = mine;
       const leave = (): void => { if (kept === mine) kept = null; client.connection.stream.destroy(); };
       let last: string;
@@ -91,7 +102,7 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
       return {
         // During a reading there is nothing to ask: what is saved meanwhile shows in the first look after it.
         look: async () => (isReading ? last : inTurn(async () => {
-          if (kept !== mine) throw new Error('the connection is gone');
+          if (kept !== mine) throw mine.gone;
           return (last = await mine.look());
         })),
         async close() { leave(); },
@@ -127,10 +138,12 @@ async function inFull(client: LocalClient, source: Source, { code, message }: Ob
 
 const MUTED = { code: 'muted', reason: 'you chose to stop checking it' } as const;
 
-async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: ReadOptions, room: Room, clock: Clock, isLast: boolean): Promise<Reading> {
+async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: ReadOptions, room: Room, clock: Clock, isLast: boolean, sparesLast: boolean): Promise<Reading> {
   // The first query fixes the moment that all the others see.
   await client.query('SELECT 1');
   const at = Date.now();
+  const courtesy = new Courtesy(client, sparesLast);
+  await courtesy.check([]);
   const catalog = await readCatalog(client);
   const mutedIds = new Set(muted.map(tableId));
   const mute = (n: NotChecked): NotChecked => (mutedIds.has(tableId(n.table)) ? { table: n.table, ...MUTED } : n);
@@ -142,7 +155,6 @@ async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: R
   // the user named come before all, and their time does not count for the rest.
   const inOrder = [...catalog.sources].sort((a, b) => Number(hasLimit(a)) - Number(hasLimit(b)) || a.roughSize - b.roughSize);
   let isStarted = false;
-  const courtesy = new Courtesy(client);
   for (const source of inOrder) {
     if (!isStarted && hasLimit(source)) { clock.start(); isStarted = true; }
     const { table, columns, key, partitioned, members } = source;

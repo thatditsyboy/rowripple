@@ -17,11 +17,12 @@ const table = (name: string): TableRef => ({ schema: null, name });
 function fake(options: { signal?: boolean; takes?: number } = {}) {
   const db = {
     tables: { orders: ['1'], jobs: [] } as Record<string, string[]>, keyed: true, takes: options.takes ?? 1,
-    reads: 0, busy: 0, looks: 0, slow: [] as string[], down: false, crowded: false, tries: 0, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
+    reads: 0, refused: 0, busy: 0, looks: 0, slow: [] as string[], down: false, crowded: false, tries: 0, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
     save(name: string, ...ids: string[]) { db.tables[name] = [...db.tables[name]!, ...ids]; db.moves++; },
   };
   const read = async (asked: ReadOptions = {}): Promise<Reading> => {
     assert.equal(db.busy++, 0, 'two readings ran at once');
+    if (db.crowded) { db.busy--; db.refused++; throw new NoRoom('no room'); }
     db.reads++; db.readAt.push(performance.now()); db.asked.push(asked);
     const muted = new Set((asked.muted ?? []).map(tableId));
     const patient = new Set((asked.noTimeLimit ?? []).map(tableId));
@@ -348,7 +349,7 @@ test('work that is rolled back, or done elsewhere, gives a true result: no chang
   assert.deepEqual([ids(s), s.state().action!.newsAt], [[], null]);
 });
 
-test('without a connection to spare it leaves, tries seldom, still reads when asked, and comes back', async () => {
+test('without a connection to spare it leaves, tries seldom, does not read, and comes back', async () => {
   const { db, reader } = fake();
   const s = begin(reader);
   await s.ready;
@@ -360,12 +361,39 @@ test('without a connection to spare it leaves, tries seldom, still reads when as
   await sleep(500);
   assert.ok(db.tries - tries >= 1 && db.tries - tries <= 3, `${db.tries - tries} tries`);
   assert.equal(db.reads, reads, 'it read by itself');
-  await s.checkNow();
-  assert.deepEqual([ids(s), s.state().watching, s.state().error], [['2'], 'crowded', null]);
+  await assert.rejects(s.checkNow(), NoRoom);
+  assert.deepEqual([db.reads, db.refused, s.state().action, s.state().watching, s.state().reading, s.state().error], [reads, 1, null, 'crowded', false, null]);
   db.crowded = false;
+  await until('the row saved meanwhile', () => ids(s)?.length === 1);
   db.save('orders', '3');
   await until('both rows', () => ids(s)?.length === 2);
   assert.equal(s.state().watching, 'signal');
+});
+
+test('an app that takes the last connection while it gets ready does not end it; before the first reading it does', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await until('the first reading', () => db.reads === 1 && db.busy === 0);
+  db.crowded = true;
+  db.save('orders', '2');
+  await s.ready;
+  assert.equal(s.state().error, null);
+  db.crowded = false;
+  await until('the row', () => ids(s)?.length === 1);
+  const full = fake();
+  full.db.crowded = true;
+  await assert.rejects(begin(full.reader).ready, NoRoom);
+  const short = fake();
+  short.db.crowded = true;
+  const patient = begin(short.reader);
+  await until('two refusals', () => short.db.refused === 2);
+  short.db.crowded = false;
+  await patient.ready;
+  // Told to use the last connection: one reading is enough to start with.
+  const told = fake();
+  told.reader.openSignal = async () => { throw new NoRoom('no room'); };
+  await begin(told.reader).ready;
+  assert.equal(told.db.reads, 1);
 });
 
 test('a lost signal is said, and what was saved meanwhile shows once it is back', async () => {

@@ -119,7 +119,7 @@ export function pageData(state: SessionState, app: AppLink | null = null): PageD
       : isBlind ? null : newsAt !== null ? BEFORE_NEXT : state.watching === 'lost' || state.watching === 'crowded' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [
       state.watching === 'lost' ? 'RowRipple lost its connection to the database and keeps trying to get it back. Until then, new changes don\'t appear by themselves; "Check now" works as soon as the database does.' : '',
-      state.watching === 'crowded' ? 'The database has no connection to spare, so RowRipple left the last one to your app. New changes don\'t appear by themselves for now: press "Check now" after your click. RowRipple looks every 30 seconds whether there is room again.' : '',
+      state.watching === 'crowded' ? 'The database has only one free connection left, so RowRipple leaves it to your app. It looks every 30 seconds whether there is room again, and then shows what changed meanwhile. Until then, "Check now" works only if you started RowRipple with --use-last-connection, and your app may be refused a connection while it reads.' : '',
       error ?? '',
     ].filter(Boolean).join(' ') || null,
     notChecked: !isReady || noResult ? null : isBlind ? whyBlind(action?.result.notChecked ?? start!.notChecked) : action ? notCheckedLine(action.result.notChecked, 'Every table was checked.', 'not checked') : notCheckedLine(start!.notChecked, 'Every table can be checked.', 'can\'t be checked'),

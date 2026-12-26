@@ -5,13 +5,11 @@ import { sqlite } from '../readers/sqlite/driver.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
 import { startSession, type Session } from '../session/index.ts';
 import { openBrowser } from './browser.ts';
+import { whenStopped } from './stop.ts';
 
 /** Runs a small shop with RowRipple watching it, until Ctrl+C. Nothing stays behind. */
 export async function demo(): Promise<void> {
-  const stopped = new Promise<'stopped'>((resolve) => {
-    // Once: a second Ctrl+C ends the program at once, should closing ever hang.
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, () => resolve('stopped'));
-  });
+  const stopped = whenStopped();
   const shop = createShop(sqlite());
   let reader: Reader | undefined;
   let session: Session | undefined;

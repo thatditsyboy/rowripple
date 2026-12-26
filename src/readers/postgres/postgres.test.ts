@@ -424,7 +424,7 @@ withDatabase('it never has two connections, so an app near its limit can still c
   });
 });
 
-withDatabase('it leaves the last connection to the app, and still reads when asked', SOME, async (db) => {
+withDatabase('it leaves the last connection to the app, and takes it only if it was told to', SOME, async (db) => {
   await withLimit(db, 2, async ({ target, app, most }) => {
     const reader = await openPostgres(target);
     const signal = await reader.openSignal(); // one of two: there is room
@@ -436,17 +436,54 @@ withDatabase('it leaves the last connection to the app, and still reads when ask
     await sleep(100);
     assert.equal(await most(), 0);
     await assert.rejects(reader.openSignal(), NoRoom);
-    assert.equal((await reader.read()).tables[0]!.rows.length, 30000);
+    await assert.rejects(reader.read(), NoRoom);
+    await assert.rejects(openPostgres(target), (e) => e instanceof NoRoom && /only one free connection left.*--use-last-connection/.test(e.message));
+    assert.equal(await most(), 0);
+    await app(); // now even the login is refused
+    await assert.rejects(reader.openSignal(), NoRoom);
+    await assert.rejects(reader.read(), NoRoom);
     await reader.close();
   });
   await db.sql.query(`DROP ROLE IF EXISTS ${db.name}_few`);
-  await withLimit(db, 1, async ({ target }) => {
-    const reader = await openPostgres(target);
-    await assert.rejects(reader.openSignal(), NoRoom);
+  await withLimit(db, 1, async ({ target, most }) => {
+    await assert.rejects(openPostgres(target), NoRoom);
+    const reader = await openPostgres(target, undefined, true);
+    await assert.rejects(reader.openSignal(), NoRoom); // or the app could not save at all
+    assert.equal(await most(), 0);
     assert.equal((await reader.read()).tables[0]!.rows.length, 30000);
+    await sleep(50);
+    assert.equal(await most(), 0);
     await reader.close();
   });
   await withLimit(db, 0, async ({ target }) => { await assert.rejects(openPostgres(target), /accepts no more connections for user ".*_few" now: a limit of the server, the database or this user is reached/); });
+});
+
+withDatabase('it gives up a reading when the app takes the last connection meanwhile', 'CREATE TABLE t(id int PRIMARY KEY, x text); INSERT INTO t SELECT i, repeat(md5(i::text), 20) FROM generate_series(1, 200000) i', async (db) => {
+  await withLimit(db, 2, async ({ target, app, most }) => {
+    const reader = await openPostgres(target);
+    for (const withSignal of [false, true]) {
+      const signal = withSignal ? await reader.openSignal() : null;
+      const reading = assert.rejects(reader.read(), NoRoom);
+      while (await most() === 0) await sleep(1);
+      const first = await app(); // ours is now the last one
+      await reading;
+      // The signal says why it ended: "lost" would be untrue.
+      if (signal) await assert.rejects(signal.look(), NoRoom);
+      await sleep(50);
+      await (await app()).end();
+      await first.end();
+      await sleep(50);
+    }
+    await reader.close();
+  });
+});
+
+withDatabase('a user whose queries may take only a millisecond can still watch', SOME, async (db) => {
+  await db.sql.query(`ALTER DATABASE ${db.name} SET statement_timeout = 1`);
+  const reader = await openPostgres(db.target);
+  const signal = await reader.openSignal();
+  for (let i = 0; i < 3; i++) { await signal.look(); await sleep(950); }
+  await reader.close();
 });
 
 withDatabase('a limit of the database counts too', SOME, async (db) => {
@@ -662,6 +699,8 @@ withDatabase('a migration does not wait until a large table is read, and the rea
   let isDone = false;
   // As soon as our lock is there, the migration starts, and we go on only when it waits.
   (pg.Client.prototype as unknown as { query: unknown }).query = async function (this: unknown, ...args: unknown[]) {
+    // Once we are out of its way, the migration must end by itself. The next try starts after that.
+    if (migration && typeof args[0] === 'string' && args[0].startsWith('BEGIN')) await migration;
     // Slow while the migration waits, so that a look every 200 ms falls between any two batches.
     if ((args[0] as { text?: string }).text?.includes('FETCH')) { batches++; if (migration && !isDone) await sleep(250); }
     const answer = await real.apply(this, args);

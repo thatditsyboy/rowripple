@@ -346,7 +346,7 @@ test('a "no" leads to the hidden question for an address, and Enter stops', asyn
     const pasted = await run(folder, [no, url('mine')]);
     assert.equal(nameOf(pasted.database), 'mine');
     assert.deepEqual(pasted.asked, [false, true], 'only the second question hides what is typed');
-    assert.match(pasted.screen, /Paste the address of the local database to read \(it stays hidden\), or press Enter to stop: Using mine on/);
+    assert.match(pasted.screen, /Paste the address of the local database, such as\npostgres:\/\/USER:PASSWORD@localhost:5432\/NAME \(it stays hidden\), or press Enter to stop: Using mine on/);
     const left = await run(folder, [no, '']);
     assert.equal(left.database, null);
     assert.match(left.screen, /Stopped\. Nothing was read\.\n$/);

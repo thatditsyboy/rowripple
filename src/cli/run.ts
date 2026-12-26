@@ -12,6 +12,7 @@ import { openPostgres } from '../readers/postgres/index.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
 import { newRows, trusted } from '../session/action.ts';
 import { mustExist, tablesCalled } from '../session/named.ts';
+import { readWithRoom } from '../session/room.ts';
 import { printable } from './find-db/address.ts';
 import { chooseDatabase } from './find-db/index.ts';
 import { sentenceFor, whyNotStarted } from './messages/errors.ts';
@@ -25,10 +26,10 @@ const CANNOT_START = 126;
 const LONGEST_WAIT = 3600;
 
 /** Replaced in tests. */
-export interface Tools { choose(db: string | undefined): Promise<Database | null>; open(database: Database): Promise<Reader> }
+export interface Tools { choose(db: string | undefined): Promise<Database | null>; open(database: Database, mayTakeLast: boolean): Promise<Reader> }
 const REAL: Tools = {
   choose: (db) => chooseDatabase({ db }),
-  open: (database) => (database.kind === 'postgres' ? openPostgres(database) : openSqlite(database)),
+  open: (database, mayTakeLast) => (database.kind === 'postgres' ? openPostgres(database, undefined, mayTakeLast) : openSqlite(database)),
 };
 
 class Interrupted extends Error {
@@ -57,19 +58,20 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
     if (!database) return OUR_FAILURE; // chooseDatabase has said why
     // Before the command runs, so that a wrong path doesn't cost its result.
     if (options.json !== undefined) json = prepareJson(options.json, jsonFile, database);
-    reader = await signals.orStop(tools.open(database));
+    reader = await signals.orStop(tools.open(database, options.mayTakeLast));
     const readOptions = { noTimeLimit: options.tables.flatMap(tablesCalled) };
-    const before = await signals.orStop(reader.read(readOptions));
+    // Room can also be short for a moment only, before the command as well as after it.
+    const before = await signals.orStop(readWithRoom(reader, readOptions));
     mustExist(options.tables, before);
 
     const exitCode = await signals.whileRunning(start(options.command, options.json === '-'));
     progress = ` The command itself ended with exit code ${exitCode}.`;
-    let result = trusted(before, await signals.orStop(reader.read(readOptions)));
+    let result = trusted(before, await signals.orStop(readWithRoom(reader, readOptions)));
     let late: number[] = [];
     const settleSeconds = signals.interrupted() ? 0 : options.settle;
     if (settleSeconds > 0) {
       await signals.orStop(wait(settleSeconds * 1000));
-      const settled = trusted(before, await signals.orStop(reader.read(readOptions)));
+      const settled = trusted(before, await signals.orStop(readWithRoom(reader, readOptions)));
       late = newRows(result, settled);
       result = settled;
     }
@@ -88,7 +90,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   }
 }
 
-const OPTIONS = { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } as const;
+const OPTIONS = { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, 'use-last-connection': { type: 'boolean' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } as const;
 
 /** What belongs to RowRipple and not to the command. */
 function beforeCommand(args: readonly string[]): string[] {
@@ -118,7 +120,7 @@ function removeOldResult(args: readonly string[]): string | undefined {
   } catch { throw new Error('RowRipple could not check or delete the old file that --json names. Delete it yourself, then try again.'); }
 }
 
-interface Options { readonly db: string | undefined; readonly tables: readonly string[]; readonly json: string | undefined; readonly settle: number; readonly command: readonly string[] }
+interface Options { readonly db: string | undefined; readonly tables: readonly string[]; readonly json: string | undefined; readonly settle: number; readonly mayTakeLast: boolean; readonly command: readonly string[] }
 
 function optionsIn(args: readonly string[]): Options | 'help' {
   const end = args.indexOf('--');
@@ -135,7 +137,7 @@ function optionsIn(args: readonly string[]): Options | 'help' {
   const settle = values.settle ?? '0';
   if (!/^\d+(\.\d+)?$/.test(settle) || Number(settle) > LONGEST_WAIT) throw new Error(`--settle needs a number of seconds, at most ${LONGEST_WAIT}.`);
   if (values.json === '') throw new Error('--json needs the name of a file, or - for standard output.');
-  return { db: values.db, tables: values.table ?? [], json: values.json, settle: Number(settle), command };
+  return { db: values.db, tables: values.table ?? [], json: values.json, settle: Number(settle), mayTakeLast: values['use-last-connection'] ?? false, command };
 }
 
 function hasColour(): boolean {

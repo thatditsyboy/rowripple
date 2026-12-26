@@ -66,7 +66,7 @@ test('links in place of side files', async (t) => {
     const other = path.join(folderFor(t), 'diary.txt');
     writeFileSync(other, 'Dear diary');
     symlinkSync(other, `${file}${side}`);
-    await readUnharmed(file);
+    assert.match((await readUnharmed(file)).err, /is not an ordinary file/);
     assert.equal(readFileSync(other, 'utf8'), 'Dear diary');
   }
 });

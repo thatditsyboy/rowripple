@@ -15,13 +15,17 @@ export function startOfScript(name: string, args: readonly string[], env: Env = 
   const endings = (env['PATHEXT'] || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
   const hasEnding = endings.some((e) => name.toLowerCase().endsWith(e.toLowerCase()));
   const folders = /[\\/]/.test(name) ? [''] : (env['PATH'] ?? '').split(';').map((f) => f.replace(/^"(.*)"$/, '$1')).filter((f) => path.win32.isAbsolute(f));
-  const file = folders.flatMap((f) => (hasEnding ? [''] : endings).map((e) => (f ? path.win32.join(f, name + e) : path.win32.normalize(name + e)))).find(exists);
+  const file = folders.flatMap((f) => (hasEnding ? [''] : endings).map((e) => (f ? path.win32.join(f, name + e) : inPlace(name + e)))).find(exists);
   if (!file || !/\.(cmd|bat)$/i.test(file)) return null;
-  // The small scripts that npm makes hand their arguments on, so cmd.exe reads those twice.
-  const isShim = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i.test(file);
-  const line = [plain(file), ...args.map((a) => (isShim ? plain(quoted(a)) : quoted(a)))].join(' ');
+  // Nothing can keep a new line apart from the end of the command.
+  if (args.some((a) => /[\r\n]/.test(a))) throw new Error('On Windows, a script such as npm can\'t be given an argument with a line break. Leave the line break out, or start the program behind the script yourself.');
+  // cmd.exe reads the arguments of a script twice: here, and where the script hands them on.
+  const line = [plain(file), ...args.map((a) => plain(quoted(a)))].join(' ');
   return { file: env['ComSpec'] || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }
+
+/** Tidy, but never a bare name, which cmd.exe would look for elsewhere too. */
+const inPlace = (file: string): string => { const tidy = path.win32.normalize(file); return /[\\/]/.test(tidy) ? tidy : `.\\${tidy}`; };
 
 /** Takes the special meaning from every sign that cmd.exe knows. */
 const plain = (text: string): string => text.replace(/[()\][%!^"`<>&|;, *?]/g, '^$&');

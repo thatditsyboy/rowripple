@@ -72,7 +72,14 @@ jobs:
           printf Kx7-made-up-9Q > "$RUNNER_TEMP/password"
           "$PGBIN/initdb" -D "$RUNNER_TEMP/data" -U tester --pwfile="$RUNNER_TEMP/password" -A scram-sha-256 -E UTF8 --locale=C
           "$PGBIN/pg_ctl" -D "$RUNNER_TEMP/data" -l "$RUNNER_TEMP/postgres.log" -o "-p 5499 -c listen_addresses=127.0.0.1" -w start
-      - run: npm test
+      # This machine starts programs with Ctrl+C switched off, and they hand that on. The tests need it on.
+      - name: Run npm test with Ctrl+C switched on
+        shell: pwsh
+        run: |
+          Add-Type -Namespace Win -Name Console -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);'
+          if (-not [Win.Console]::SetConsoleCtrlHandler([IntPtr]::Zero, $false)) { throw 'Ctrl+C could not be switched on' }
+          npm test
+          exit $LASTEXITCODE
         env:
           ROWRIPPLE_TEST_PG: postgres://tester:Kx7-made-up-9Q@127.0.0.1:5499/postgres
       - run: bash scripts/try-package.sh

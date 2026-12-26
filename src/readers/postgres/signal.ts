@@ -1,11 +1,11 @@
 import type { QueryResult } from 'pg';
-import { NoRoom, type ActivitySignal } from '../../core/result.ts';
+import type { ActivitySignal } from '../../core/result.ts';
 import type { LocalClient } from './connection.ts';
-import { DATABASE_WANTED } from './courtesy.ts';
+import { DATABASE_WANTED, NO_ROOM, noRoom } from './courtesy.ts';
 
 const LONGEST_LOOK = 2000;
-/** Well below the 5 seconds that Postgres waits for everyone to leave a database that is to be dropped. */
-const BETWEEN_COURTESIES = 2000;
+/** The app waits this long at most before it can drop its database. A little less than the pause between two idle looks. */
+const BETWEEN_COURTESIES = 900;
 /** Through a pooler, each look borrows a connection from the app for a few milliseconds. */
 const BETWEEN_VISITS = 1000;
 
@@ -17,29 +17,18 @@ const BETWEEN_VISITS = 1000;
 const SNAPSHOT = 'SELECT pg_catalog.pg_current_snapshot() AS seen';
 
 /**
- * True if ours is the last connection that the server, the database or our user may have. The last two limits
- * don't hold for a superuser. The kind of other users' connections can be hidden from us; then they count.
+ * One message holds the whole transaction, so none stays open between looks and no setting is left behind.
+ * The user's own time limit can be too short for these questions.
  */
-const NO_ROOM = `(SELECT least(
-    current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int
-      - coalesce(current_setting('reserved_connections', true), '0')::int - count(*),
-    CASE WHEN r.rolconnlimit >= 0 AND NOT r.rolsuper THEN r.rolconnlimit - count(*) FILTER (WHERE a.usesysid = r.oid) END,
-    CASE WHEN d.datconnlimit >= 0 AND NOT r.rolsuper THEN d.datconnlimit - count(*) FILTER (WHERE a.datid = d.oid) END) <= 0
-  FROM pg_catalog.pg_stat_activity a, pg_catalog.pg_roles r, pg_catalog.pg_database d
-  WHERE a.datid IS NOT NULL AND (a.backend_type IS NULL OR a.backend_type = 'client backend')
-    AND r.rolname = session_user AND d.datname = current_database()
-  GROUP BY r.rolconnlimit, r.rolsuper, r.oid, d.datconnlimit, d.oid)`;
+const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL statement_timeout = ${LONGEST_LOOK}; SET LOCAL search_path = pg_catalog; SELECT ${DATABASE_WANTED} AS blocked, ${NO_ROOM} AS crowded; COMMIT`;
 
-/** One message holds the whole transaction, so none stays open between looks and no setting is left behind. */
-const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL search_path = pg_catalog; SELECT ${DATABASE_WANTED} AS blocked, ${NO_ROOM} AS crowded; COMMIT`;
-
-/** Fails if we should leave for the sake of the app. */
-async function mayStay(client: LocalClient): Promise<void> {
+/** Fails if we should leave for the sake of the app. `sparesLast`: also if ours is the last free connection. */
+export async function mayStay(client: LocalClient, sparesLast: boolean): Promise<void> {
   // The driver gives one answer per statement.
   const answers = await client.query(IN_THE_WAY) as unknown as QueryResult<{ blocked: boolean; crowded: boolean | null }>[];
-  const { blocked, crowded } = answers[2]!.rows[0]!;
+  const { blocked, crowded } = answers[3]!.rows[0]!;
   if (blocked) throw new Error('the database is about to be replaced');
-  if (crowded) throw new NoRoom('no connection to spare');
+  if (crowded && sparesLast) throw noRoom();
 }
 const snapshot = async (client: LocalClient): Promise<string> => (await client.query<{ seen: string }>(SNAPSHOT)).rows[0]!.seen;
 
@@ -55,17 +44,20 @@ export function lookOn(client: LocalClient): () => Promise<string> {
   return () => inTime(client, async () => {
     if (performance.now() >= nextCourtesy) {
       nextCourtesy = performance.now() + BETWEEN_COURTESIES;
-      await mayStay(client);
+      await mayStay(client, true);
     }
     return snapshot(client);
   });
 }
 
-/** Connects for each look only. A pooler may have given us the very connection that the app needs next. */
+/**
+ * Connects for each look only. A pooler may have given us the very connection that the app needs next.
+ * It makes the app wait for a free one instead of refusing it, so the last one needs no sparing.
+ */
 export function visits(borrow: <T>(use: (client: LocalClient) => Promise<T>) => Promise<T>): ActivitySignal {
   return {
     pace: BETWEEN_VISITS,
-    look: () => borrow((client) => inTime(client, async () => { await mayStay(client); return snapshot(client); })),
+    look: () => borrow((client) => inTime(client, async () => { await mayStay(client, false); return snapshot(client); })),
     async close() {},
   };
 }

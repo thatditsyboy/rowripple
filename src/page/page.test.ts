@@ -98,7 +98,7 @@ test('while the connection is lost it does not promise that rows appear by thems
   assert.match(page({}), /appear here by themselves/);
   assert.doesNotMatch(page({ watching: 'lost' }), /appear here by themselves/);
   assert.doesNotMatch(page({ watching: 'crowded' }), /appear here by themselves/);
-  assert.match(page({ watching: 'crowded' }), /no connection to spare[^]*press &#34;Check now&#34; after your click/);
+  assert.match(page({ watching: 'crowded' }), /only one free connection left[^]*Check now&#34; works only if you started/);
 });
 
 test('late rows say so; tables that were already changing are counted apart and folded', () => {
