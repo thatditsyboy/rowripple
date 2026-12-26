@@ -118,10 +118,11 @@ test('every command in the skill does what the skill says', unix, async (t) => {
   assert.equal(named.status, 0, named.stderr);
   assert.match(named.stderr, /orders: 1 added/);
 
-  const file = path.join(folder, 'result.json');
-  const written = shell(json!.replace('/tmp/rowripple-changes.json', file), env);
-  assert.equal(written.status, 0, written.stderr);
-  const result = JSON.parse(readFileSync(file, 'utf8'));
+  const before = readdirSync(folder);
+  const printed = shell(json!, env);
+  assert.equal(printed.status, 0, printed.stderr);
+  const result = JSON.parse(printed.stdout);
+  assert.deepEqual(readdirSync(folder), before, 'no file may stay behind');
   for (const field of ['changes', 'notChecked', 'findings']) assert.ok(Array.isArray(result[field]), field);
   for (const field of ['table', 'kind', 'key', 'before', 'after']) assert.ok(field in result.changes[0], field);
 });

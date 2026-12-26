@@ -66,10 +66,10 @@ orders: 1 added, 1 changed
   + added   id=2  customer_id=1  total_cents=2400  status=new
 ```
 
-The text is enough for most questions. It shortens long lists ("and 386 more rows"). For every row, or to check with a script, write JSON outside the project and delete it afterwards, because it holds real values:
+Use this text. It is enough for most questions. Only if it shortens a list that you need in full ("and 386 more rows"), or if a script must check the result, ask for JSON. This prints it and leaves no file with real values behind:
 
 ```sh
-npx -y rowripple run --yes --json /tmp/rowripple-changes.json -- npm test
+npx -y rowripple run --yes --json - -- npm test
 ```
 
 Its main fields are `changes` (`table`, `kind`, `key`, `before`, `after`), `notChecked` and `findings`. All fields: https://github.com/thatditsyboy/rowripple/blob/main/docs/json.md
@@ -82,7 +82,7 @@ The exit code is the command's own. 70 means RowRipple failed or needs an answer
 
 1. Start with what changed: which tables, how many rows, and whether that is what the code should do.
 2. Point out anything unexpected: a row added twice, a table nobody mentioned, a row that is missing.
-3. Name every table that was not checked. "No rows changed" is true only for the tables that were checked.
+3. Name every table that RowRipple lists as not checked. If it lists none, it checked them all, also those without changes. "No rows changed" is true only for the tables that were checked.
 
 Don't claim more than it shows:
 
