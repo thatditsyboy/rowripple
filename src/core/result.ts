@@ -188,6 +188,8 @@ export interface Reader {
   read(options?: ReadOptions): Promise<Reading>;
   /** Not every database has one. Without it, a session reads on request or on a timer. Can fail with `NoRoom`. */
   openSignal?(): Promise<ActivitySignal>;
+  /** Drops every connection at once, before the program is paused. The next reading connects anew. */
+  letGo?(): void;
   close(): Promise<void>;
 }
 

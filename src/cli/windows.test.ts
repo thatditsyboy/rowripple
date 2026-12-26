@@ -24,11 +24,12 @@ test('programs, unknown names and scripts in the current folder are left alone',
 
 test('a script that would read dangerous arguments more than twice does not get them', () => {
   const start = (text: string | null, arg: string) => startOfScript('go', [arg], env, (f) => f === 'C:\\tools\\go.CMD', () => text);
-  for (const text of ['set ARGS=%*\njava %ARGS%', '@call other.cmd %*', 'SET "A=%~1"', null]) {
+  for (const text of ['set ARGS=%*\njava %ARGS%', '@call other.cmd %*', 'SET "A=%~1"', '@cmd /c "x %*"', '"%ComSpec%" /d /c x %1', 'start x %*', null]) {
     assert.throws(() => start(text, 'a"&calc&"b'), /could run part of them as a command/, String(text));
-    assert.ok(start(text, 'two words') && start(text, 'a&b'));
+    assert.throws(() => start(text, 'a&calc'), /could run part of them/, String(text));
+    assert.ok(start(text, 'two words') && start(text, 'a"b'));
   }
-  for (const text of ['"%NODE_EXE%" "%NPM_CLI_JS%" %*', 'SET "NODE_EXE=%~dp0\\node.exe"\n"%_prog%" %*']) assert.ok(start(text, 'a"&calc&"b'));
+  for (const text of ['"%NODE_EXE%" "%NPM_CLI_JS%" %*', 'SET "NODE_EXE=%~dp0\\node.exe"\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\..\\x\\x.js" %*']) assert.ok(start(text, 'a"&calc&"b'));
 });
 
 test('a script in this folder stays one, and a line break is refused', () => {

@@ -146,7 +146,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   const begin = (start: Reading): void => {
     starting = start;
     readable.clear();
-    wasAway = false;
+    if (state.watching === 'signal') wasAway = false;
     log = new ActionLog(start, (table) => background.has(table));
     set({ start: { at: start.at, tables: start.tables.length, notChecked: start.notChecked }, action: null });
   };
@@ -163,7 +163,8 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   /** A result that can't be trusted is not shown, and neither is the one before it: it is out of date. */
   const add = (now: Reading, asked: boolean): Action | null => {
     const isLate = wasAway;
-    wasAway = false;
+    // While nobody looks, the next reading comes late as well.
+    if (state.watching === 'signal') wasAway = false;
     try { return explain(log.add(now, asked, isLate), starting, state.muted, readable); } catch (e) {
       set({ error: (e as Error).message });
       return null;

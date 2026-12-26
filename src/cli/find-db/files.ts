@@ -24,7 +24,8 @@ export function envFiles(main: string): Files {
       const name = folder === '' ? file : `${folder}/${file}`;
       const full = path.join(main, name);
       try {
-        if (!lstatSync(full, { throwIfNoEntry: false })) continue;
+        // A folder that may not be entered is not one of an app.
+        try { if (!lstatSync(full, { throwIfNoEntry: false })) continue; } catch { continue; }
         const real = realpathSync(full);
         if (seen.has(real)) continue;
         seen.add(real);

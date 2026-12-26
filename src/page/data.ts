@@ -121,7 +121,7 @@ export function pageData(state: SessionState, app: AppLink | null = null, databa
     ].filter(Boolean).join(' '),
     next: !isReady ? 'This takes a few seconds. What you click now may not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
       : isBlind ? null : newsAt !== null ? BEFORE_NEXT : isAway ? null
-      : action !== null && action.result.changes.length === 0 ? `Nothing changed up to ${clock(action.result.to)}. If you have already clicked, that click has saved nothing so far.`
+      : action !== null && action.result.changes.length === 0 ? `No row in the checked tables changed up to ${clock(action.result.to)}, so a click before that has changed nothing in them.`
       : action === null && state.isEarly ? 'Something was saved while RowRipple was getting ready. That is not shown, so if it was your click, do it again.'
       : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [

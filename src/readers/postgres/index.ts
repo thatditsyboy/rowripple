@@ -2,7 +2,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { getHeapStatistics } from 'node:v8';
 import { NoRoom, tableId, type ActivitySignal, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
 import { readCatalog, type Source } from './catalog.ts';
-import { codeOf, connect, connectToFirst, inReading, type LocalClient } from './connection.ts';
+import { codeOf, connect, connectToFirst, inReading, sayGoodbye, type LocalClient } from './connection.ts';
 import { Courtesy, GaveWay } from './courtesy.ts';
 import { Obstacle, ReadAgain } from './obstacle.ts';
 import { Clock, readRows, Room, sizeOnDisk, type Limits } from './rows.ts';
@@ -51,7 +51,7 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
   };
   const borrow = async <T>(use: (client: LocalClient) => Promise<T>): Promise<T> => {
     const client = await connectOnce();
-    try { return await use(client); } finally { await client.end().catch(() => {}); }
+    try { return await use(client); } finally { await sayGoodbye(client); }
   };
   /** The signal passes on `why` at its next look. */
   const letGo = (why: unknown): void => {
@@ -102,7 +102,7 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
           mine = kept = { client, ...lookOn(client), gone: new Error('the connection is gone') };
         }
         try { last = await mine.look(); } catch (e) { leave(); throw e; }
-        if (mine.free() < ROOMY) { const { client } = mine; mine = kept = null; await client.end().catch(() => {}); }
+        if (mine.free() < ROOMY) { const { client } = mine; mine = kept = null; await sayGoodbye(client); }
         return last;
       };
       await look();
@@ -113,6 +113,7 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
         async close() { leave(); },
       };
     }),
+    letGo() { for (const client of open) client.connection.stream.destroy(); },
     async close() {
       closed = true;
       // Not end(): that would wait for the query that is still running.
@@ -139,7 +140,7 @@ function whyStopped(e: unknown): string {
   const code = codeOf(e);
   // 08 and 57P are Postgres's own codes for a connection that ended. Node's codes start with E.
   return code === undefined || /^(08|57P|E)/.test(code)
-    ? 'The connection to the database was lost during a reading. Check that it is running, then try again.'
+    ? 'The connection to the database was lost during a reading. Check that the database is running, and that this computer is not too busy. Then try again.'
     : `Postgres stopped the reading (error ${code}). Try again.`;
 }
 

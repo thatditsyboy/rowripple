@@ -28,10 +28,10 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   const nothing = refused.length > 0 && !first ? notes : `${notes}No complete database address found in ${printable(folder)}. ${whole ? `It is part of ${printable(whole)}. If the address is kept there, go there and try again.` : "If that is not the app's folder, go there and try again."}\nRowRipple looked in DATABASE_URL and in ${FILES.join(', ')} (${PLACES}).\n`;
   if (!interactive) {
     const list = shown.map((c) => `Found in ${c.source}: ${c.label}.\n`).join('');
-    return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. ${isSure(candidates) ? 'To read the one it found, add --yes.' : ''}${isSure(candidates) ? ' To name another' : 'Say which database to read'}: ${useDb(isRun)}\n` };
+    return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. ${isSure(candidates, refused) ? 'To read the one it found, add --yes.' : ''}${isSure(candidates, refused) ? ' To name another' : 'Say which database to read'}: ${useDb(isRun)}\n` };
   }
   if (!first) return { kind: 'type', question: `${nothing}To see RowRipple on a small demo shop instead: npx rowripple demo\n${PASTE}` };
-  const hidden = copies > 0 ? `Not offered: ${copies} test, shadow or replica ${copies === 1 ? 'database' : 'databases'}. Use --db for those.\n` : '';
+  const hidden = leftOut(copies);
   if (candidates.length === 1) {
     const found = `${notes}${hidden}Found in ${first.source}: ${first.label}.`;
     return first.doubt === undefined ? { kind: 'confirm', question: `${found} Read this database? [Y/n] `, enterIsYes: true }
@@ -42,8 +42,10 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   return { kind: 'choose', question: `${notes}${hidden}Found ${candidates.length} databases:\n${list}${more}Which one should RowRipple read? [1-${shown.length}, Enter for none] ` };
 }
 
-/** Exactly one, and nothing speaks against it. */
-const isSure = (candidates: Found['candidates']): boolean => candidates.length === 1 && candidates[0]!.doubt === undefined;
+const leftOut = (copies: number): string => (copies > 0 ? `Not offered: ${copies} test, shadow or replica ${copies === 1 ? 'database' : 'databases'}. Use --db for those.\n` : '');
+
+/** Exactly one, nothing speaks against it, and no address that can't be used came before it. */
+const isSure = (candidates: Found['candidates'], refused: Found['refused']): boolean => candidates.length === 1 && refused.length === 0 && candidates[0]!.doubt === undefined;
 
 export interface Options {
   /** The value of --db. */
@@ -75,9 +77,9 @@ async function choose(options: Options, screen: Terminal): Promise<Database | nu
   if (db !== undefined) return use(db, 'The address after --db');
 
   const found = search(folder, env, localhost);
-  if (options.yes && isSure(found.candidates)) {
+  if (options.yes && isSure(found.candidates, found.refused)) {
     const [only] = found.candidates;
-    screen.write(`Using ${only!.label} (found in ${only!.source}).\n`);
+    screen.write(`${leftOut(found.copies)}Using ${only!.label} (found in ${only!.source}).\n`);
     return only!.database;
   }
   const next = decide(found, screen.interactive, folder, options.isRun);

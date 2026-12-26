@@ -474,6 +474,18 @@ withDatabase('waiting for a locked table, it still gives way', SOME, async (db) 
   });
 });
 
+withDatabase('with a trigger at each login it stays connected, so that it does not cause a row a second', SOME, async (db, t) => {
+  if (Number((await db.sql.query('SHOW server_version_num')).rows[0].server_version_num) < 170000) { t.skip('Postgres 17 is the first with such triggers'); return; }
+  await withLimit(db, 20, async ({ target, most }) => {
+    await db.sql.query("CREATE FUNCTION f() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'; CREATE EVENT TRIGGER e ON login EXECUTE FUNCTION f()");
+    const reader = await openPostgres(target);
+    const signal = await reader.openSignal();
+    await signal.look();
+    assert.equal(await most(), 1);
+    await reader.close();
+  });
+});
+
 withDatabase('it stays connected only if many connections are free', SOME, async (db) => {
   await withLimit(db, 20, async ({ target, app, most }) => {
     const reader = await openPostgres(target);

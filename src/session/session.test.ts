@@ -427,6 +427,8 @@ test('a table that may not be read is tried again only when asked', async () => 
   assert.equal(s.state().action!.result.notChecked[0]!.reason, 'rows may be hidden');
   await s.checkNow();
   assert.deepEqual(db.asked.at(-1)!.muted, []);
+  await s.startNext();
+  assert.deepEqual(db.asked.at(-1)!.muted, []);
 });
 
 test('looks that are far apart are not taken for quiet', async () => {
@@ -471,6 +473,28 @@ test('a row first seen after nobody looked is not called late', async () => {
   db.save('orders', '4');
   await until('three rows', () => ids(s)?.length === 3);
   assert.ok(s.state().action!.later[2]! >= 100);
+});
+
+test('a reading in between does not end the gap, and a lost connection is a gap too', async () => {
+  for (const gap of ['crowded', 'lost'] as const) {
+    const { db, reader } = fake();
+    const signal = reader.openSignal!;
+    let isGone = false;
+    // Only the signal is gone. Readings go on, as with --use-last-connection.
+    const fail = (): void => { if (isGone) throw gap === 'crowded' ? new NoRoom('no room') : new Error('gone'); };
+    reader.openSignal = async () => { fail(); const s = await signal(); return { ...s, look: async () => { fail(); return s.look(); } }; };
+    const s = begin(reader);
+    await s.ready;
+    isGone = true;
+    await until(gap, () => s.state().watching === gap);
+    db.save('orders', '2');
+    await s.checkNow();
+    db.save('orders', '3');
+    await sleep(60);
+    isGone = false;
+    await until('both rows', () => ids(s)?.length === 2);
+    assert.deepEqual(s.state().action!.later, [null, null], gap);
+  }
 });
 
 test('without room, a new action or a muted table that did not work is said', async () => {

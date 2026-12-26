@@ -18,6 +18,7 @@ import { chooseDatabase } from './find-db/index.ts';
 import { sentenceFor, whyNotStarted } from './messages/errors.ts';
 import { RUN_HELP } from './messages/help.ts';
 import { optionProblem } from './options.ts';
+import { letGoWhenPaused } from './stop.ts';
 import { startOfScript } from './windows.ts';
 
 /** RowRipple itself failed. 70 is "internal software error" in the old sysexits list, and rare elsewhere. */
@@ -51,6 +52,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   let json: JsonTarget | undefined;
   let reader: Reader | undefined;
   const signals = catchSignals();
+  const noPause = letGoWhenPaused(() => reader?.letGo?.());
   try {
     const jsonFile = removeOldResult(args);
     const options = optionsIn(args);
@@ -96,6 +98,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
     json?.discard();
     await reader?.close();
     signals.release();
+    noPause();
   }
 }
 

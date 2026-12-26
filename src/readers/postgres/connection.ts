@@ -19,8 +19,8 @@ export interface LocalClient extends Client {
  * Every setting lasts only until the end of the transaction. A connection pooler may hand the same server
  * connection to the app next, and it must find it as it was.
  *
- * If RowRipple itself is paused during a reading, as Ctrl+Z does, Postgres ends its connection soon. Otherwise its
- * lock could hold up a migration without end.
+ * If RowRipple itself freezes during a reading, Postgres ends its connection soon, unless it was just sending rows.
+ * Otherwise our lock could hold up a migration without end. For Ctrl+Z see `cli/stop.ts`.
  *
  * These come before anything else that Postgres could look up by name, because an app can define its own
  * function or operator with the name of a built-in one, and that could even write.
@@ -129,6 +129,13 @@ export async function connect(database: PostgresDatabase, host: string): Promise
     throw new (codeOf(e) === '53300' ? NoRoom : Error)(explain(e, database, host), { cause: e });
   } finally { clearTimeout(timer); }
 }
+
+/** Ends a connection properly, but doesn't wait long for a server that no longer answers. */
+export async function sayGoodbye(client: LocalClient): Promise<void> {
+  const timer = setTimeout(() => client.connection.stream.destroy(), LONGEST_GOODBYE);
+  try { await client.end(); } catch { /* it is gone */ } finally { clearTimeout(timer); }
+}
+const LONGEST_GOODBYE = 2000;
 
 /** Never repeats the driver's message, which may hold private parts of the address. */
 function explain(e: unknown, { port, user, database }: PostgresDatabase, host: string): string {

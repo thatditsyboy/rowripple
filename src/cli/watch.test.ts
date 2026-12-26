@@ -66,6 +66,40 @@ test('from the command to the changed row, then a clean stop', { skip }, async (
   } finally { await sql.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); }
 });
 
+test('Ctrl+Z in the middle of a large table gives up the reading, and it goes on afterwards', { skip: skip || (process.platform === 'win32' && 'Windows has no Ctrl+Z like this') }, async (t) => {
+  const name = `rowripple_pause_${process.pid}`;
+  const admin = new pg.Client(SERVER);
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${name}`);
+  const url = new URL(SERVER!);
+  url.pathname = `/${name}`;
+  const sql = new pg.Client(url.href);
+  try {
+    await sql.connect();
+    await sql.query("CREATE TABLE big(id int PRIMARY KEY, x text) WITH (autovacuum_enabled = false); INSERT INTO big SELECT i, repeat('x', 1000) FROM generate_series(1, 150000) i");
+    const run = start(url.href);
+    endsWith(t, run.child);
+    await run.until(/Ready\. Click something/);
+    for (const moment of [0, 100]) {
+      await sql.query('UPDATE big SET id = id WHERE id = 1');
+      // Wait until it reads, then pause it while rows are on their way.
+      const reads = async () => (await sql.query("SELECT 1 FROM pg_stat_activity WHERE datname = $1 AND application_name = 'rowripple' AND query LIKE '%FETCH%' AND state <> 'idle'", [name])).rowCount! > 0;
+      for (let i = 0; i < 2000 && !await reads(); i++) await new Promise((r) => setTimeout(r, 2));
+      await new Promise((r) => setTimeout(r, moment));
+      run.child.kill('SIGTSTP');
+      await new Promise((r) => setTimeout(r, 200));
+      await sql.query("SET lock_timeout = '3s'; ALTER TABLE big ALTER x SET DEFAULT 'y'");
+      run.child.kill('SIGCONT');
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    await sql.query("INSERT INTO big VALUES (0, 'after')");
+    const page = (await run.until(/yourself: (\S+)/))[1]!;
+    let html = '';
+    for (let i = 0; i < 150 && !html.includes('1 row changed'); i++) { await new Promise((r) => setTimeout(r, 100)); html = await (await fetch(page)).text(); }
+    assert.match(html, /1 row changed/);
+  } finally { await sql.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); }
+});
+
 test('--use-last-connection reaches the reader, in both ways to start', { skip }, async (t) => {
   const user = `rowripple_last_${process.pid}`;
   const admin = new pg.Client(SERVER);

@@ -6,7 +6,7 @@ import { openSqlite } from '../readers/sqlite/index.ts';
 import { startSession, TIMING } from '../session/index.ts';
 import { openBrowser } from './browser.ts';
 import { printable } from './find-db/address.ts';
-import { whenStopped } from './stop.ts';
+import { letGoWhenPaused, whenStopped } from './stop.ts';
 
 /**
  * Runs until Ctrl+C. Fails with one plain sentence if the database can't be opened or read.
@@ -15,6 +15,7 @@ import { whenStopped } from './stop.ts';
 export async function watch(database: Database, patientWith: readonly string[] = [], mayTakeLast = false): Promise<void> {
   const reader = database.kind === 'postgres' ? await openPostgres(database, undefined, mayTakeLast) : await openSqlite(database);
   const stopped = whenStopped();
+  const noPause = letGoWhenPaused(() => reader.letGo?.());
   const session = startSession(reader, TIMING, patientWith);
   let page: Page | undefined;
   let forgetFile = (): void => {};
@@ -27,6 +28,7 @@ export async function watch(database: Database, patientWith: readonly string[] =
     await stopped;
     process.stdout.write('Stopped. The page no longer works.\n');
   } finally {
+    noPause();
     forgetFile();
     session.ready.catch(() => {}); // stopping makes an unfinished first reading fail
     session.close();

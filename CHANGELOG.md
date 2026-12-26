@@ -2,7 +2,7 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may change how a command works. The JSON format has [its own number](docs/json.md).
 
-## 0.1.0 (not released yet)
+## 0.1.0 (December 2026)
 
 First version.
 

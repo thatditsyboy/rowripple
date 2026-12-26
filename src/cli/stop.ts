@@ -15,3 +15,18 @@ export function whenStopped(): Promise<'stopped'> {
     for (const signal of SIGNALS) process.on(signal, onSignal);
   });
 }
+
+/**
+ * Before Ctrl+Z pauses the program, `letGo` drops its connections: a paused reading would keep its lock, and so hold
+ * up a migration, until somebody resumes it. Returns a function that ends this.
+ */
+export function letGoWhenPaused(letGo: () => void): () => void {
+  if (process.platform === 'win32') return () => {};
+  const onPause = (): void => {
+    letGo();
+    // A moment for the connections to close. SIGSTOP can't be caught, so this doesn't call itself.
+    setTimeout(() => process.kill(process.pid, 'SIGSTOP'), 50);
+  };
+  process.on('SIGTSTP', onPause);
+  return () => { process.removeListener('SIGTSTP', onPause); };
+}

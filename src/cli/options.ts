@@ -3,7 +3,7 @@ export type Known = Readonly<Record<string, { readonly type: 'string' | 'boolean
 
 const RUN_ONLY = ['json', 'settle'];
 /** An option as people type them. Anything else can hold a password and is not repeated. */
-const NAME = /^--?([a-z][a-z-]{0,30})$/i;
+const NAME = /^--([a-z][a-z-]{0,30})$/i;
 
 /**
  * What is wrong with these options, as one sentence that names the culprit. Node's own message can repeat an
@@ -13,16 +13,18 @@ export function optionProblem(args: readonly string[], known: Known, isRun: bool
   for (const [i, arg] of args.entries()) {
     if (arg === '--') break;
     const [start = '', ...value] = arg.split('=');
-    const name = NAME.exec(start)?.[1]?.toLowerCase();
-    if (!name || (i > 0 && takesNext(args[i - 1]!, known))) continue;
-    if (!start.startsWith('--')) {
+    if (i > 0 && takesNext(args[i - 1]!, known)) continue;
+    if (/^-[a-z]/i.test(start)) {
       if (['-h', '-v'].includes(start)) continue;
-      return `RowRipple has no option ${start}.${isRun ? ' Options of the command come after --, as in: npx rowripple run -- npm test' : COMMAND}`;
+      // Only the letter: some programs take a password right after it.
+      return `RowRipple has no option ${start.slice(0, 2)}.${isRun ? ' Options of the command come after --, as in: npx rowripple run -- npm test' : COMMAND}`;
     }
+    const name = NAME.exec(start)?.[1]?.toLowerCase();
+    if (!name) continue;
     const option = Object.hasOwn(known, name) ? known[name]! : undefined;
     if (!option && !isRun && RUN_ONLY.includes(name)) return `${start} works only with run, as in: npx rowripple run ${name === 'json' ? '--json changes.json' : '--settle 3'} -- npm test`;
     if (!option) {
-      const close = Object.keys(known).find((k) => distance(k, name) <= 2);
+      const close = Object.keys(known).find((k) => distance(k, name) <= (name.length > 4 ? 2 : 1));
       return `RowRipple has no option ${start}.${close ? ` Did you mean --${close}?` : ''} For the list: npx rowripple ${isRun ? 'run ' : ''}--help`;
     }
     const next = args[i + 1];

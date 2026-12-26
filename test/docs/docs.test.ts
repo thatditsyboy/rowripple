@@ -96,9 +96,10 @@ for (const command of [TRIED[0]!, TRIED[2]!]) {
     t.after(() => child.kill('SIGKILL'));
     const ended = new Promise((resolve) => { child.once('exit', resolve); });
     let out = '';
+    let isPressed = false;
     for await (const part of child.stdout) {
       out += part;
-      if (/^Ready\.[^]*Ctrl\+C/m.test(out)) child.kill('SIGINT');
+      if (!isPressed && /^Ready\.[^]*Ctrl\+C/m.test(out)) isPressed = child.kill('SIGINT');
     }
     assert.equal(await ended, 0);
     assert.match(out, /http:\/\/127\.0\.0\.1:/);

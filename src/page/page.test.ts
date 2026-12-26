@@ -106,7 +106,7 @@ test('while the connection is lost it does not promise that rows appear by thems
 });
 
 test('an answer without changes, and a click that came too early, are said', () => {
-  assert.match(page({ action: asAction({ changes: [], findings: [] }, { newsAt: null }) }), /Nothing changed up to \d\d:\d\d:\d\d\. If you have already clicked, that click has saved nothing so far\./);
+  assert.match(page({ action: asAction({ changes: [], findings: [] }, { newsAt: null }) }), /No row in the checked tables changed up to \d\d:\d\d:\d\d, so a click before that has changed nothing in them\./);
   assert.match(page({ isEarly: true }), /Something was saved while RowRipple was getting ready\. That is not shown/);
   assert.doesNotMatch(page({}), /Something was saved/);
 });

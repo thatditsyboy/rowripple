@@ -25,16 +25,18 @@ const SNAPSHOT = 'SELECT pg_catalog.pg_current_snapshot() AS seen';
  * One message holds the whole transaction, so none stays open between looks and no setting is left behind.
  * The user's own time limit can be too short for these questions.
  */
-const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL statement_timeout = ${LONGEST_LOOK}; SET LOCAL search_path = pg_catalog; SELECT ${DATABASE_WANTED} AS blocked, ${FREE} AS free; COMMIT`;
+const IN_THE_WAY = `BEGIN READ ONLY; SET LOCAL statement_timeout = ${LONGEST_LOOK}; SET LOCAL search_path = pg_catalog; SELECT ${DATABASE_WANTED} AS blocked, ${FREE} AS free,
+  EXISTS (SELECT FROM pg_event_trigger WHERE evtevent = 'login' AND evtenabled <> 'D') AS "runsAtLogin"; COMMIT`;
 
 /** Fails if we should leave for the sake of the app. `sparesLast`: also if ours is the last free connection. Returns how many more there may be. */
 export async function mayStay(client: LocalClient, sparesLast: boolean): Promise<number> {
   // The driver gives one answer per statement.
-  const answers = await client.query(IN_THE_WAY) as unknown as QueryResult<HowMany & { blocked: boolean }>[];
+  const answers = await client.query(IN_THE_WAY) as unknown as QueryResult<HowMany & { blocked: boolean; runsAtLogin: boolean }>[];
   const answer = answers[3]!.rows[0]!;
   if (answer.blocked) throw new Error('the database is about to be replaced');
   if (sparesLast && isLast(answer)) throw noRoom();
-  return answer.free ?? Infinity;
+  // Each new login would run the trigger, which may well write a row. Then it is better to stay.
+  return answer.runsAtLogin ? Infinity : answer.free ?? Infinity;
 }
 const snapshot = async (client: LocalClient): Promise<string> => (await client.query<{ seen: string }>(SNAPSHOT)).rows[0]!.seen;
 

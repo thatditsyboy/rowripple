@@ -76,6 +76,8 @@ const rankOf = (name: number, words: string): number =>
 function choose(seen: readonly Seen[], unclear: readonly string[], folder: string): Found {
   const candidates: Candidate[] = [];
   const refused: Seen[] = [];
+  /** Also those after the first candidate. */
+  const allRefused: Seen[] = [];
   const known = new Set<string>();
   let copies = 0;
   let hasMain = false;
@@ -84,6 +86,7 @@ function choose(seen: readonly Seen[], unclear: readonly string[], folder: strin
     const { source, rank, read } = one;
     if ('refused' in read) {
       // The app may be using this one, so it is mentioned before a lesser candidate is offered.
+      allRefused.push(one);
       if (candidates.length === 0) refused.push(one);
       continue;
     }
@@ -94,7 +97,7 @@ function choose(seen: readonly Seen[], unclear: readonly string[], folder: strin
     hasMain ||= rank < 10;
     if (rank >= 10 && hasMain) copies++;
     else {
-      const doubt = doubtAbout(read.database, source, rank, candidates.length === 0 ? refused[0] : undefined, folder);
+      const doubt = doubtAbout(read.database, source, rank, allRefused.find((r) => placeOf(r.source) === placeOf(source)), folder);
       candidates.push({ source, ...read, ...(doubt === undefined ? {} : { doubt }) });
     }
   }
@@ -107,10 +110,11 @@ function choose(seen: readonly Seen[], unclear: readonly string[], folder: strin
 /** The folder in a source such as "apps/web/.env, SHADOW_URL". A variable belongs to the folder RowRipple was started in. */
 const placeOf = (source: string): string => source.split(', ')[0]!.split('/').slice(0, -1).join('/');
 
+/** `before`: an address from the same folder that comes first there, but can't be used. */
 function doubtAbout(database: Database, source: string, rank: number, before: Seen | undefined, folder: string): string | undefined {
   if (rank >= 10) return `The name in "${source}" marks a test, shadow or replica copy, so this is probably not the app's main database.`;
   // Another app of the same repository has its own files, and the sentence about the unusable address stands above.
-  if (before && placeOf(before.source) === placeOf(source)) return `${before.source} comes first for the app but can't be used, so this is probably not the app's main database.`;
+  if (before) return `${before.source} comes first for the app but can't be used, so this is probably not the app's main database.`;
   if (database.kind === 'sqlite' && isOutside(folder, database.file)) return 'This file is outside the folder you started RowRipple in, so it may not belong to this app.';
   return undefined;
 }

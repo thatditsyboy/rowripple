@@ -21,13 +21,13 @@ export function startOfScript(name: string, args: readonly string[], env: Env = 
   if (args.some((a) => /[\r\n]/.test(a))) throw new Error('On Windows, a script such as npm can\'t be given an argument with a line break. Leave the line break out, or start the program behind the script yourself.');
   // cmd.exe reads the arguments of a script twice: here, and where the script hands them on. A script that
   // stores them or calls another one reads them more often, and then no way of writing them is safe.
-  if (args.some((a) => a.includes('"') && /[&|<>^%]/.test(a)) && READS_AGAIN.test(textOf(file) ?? 'set %*')) throw new Error('This script handles its arguments in a way that could run part of them as a command. RowRipple can\'t give it an argument with both a double quote and one of & | < > ^ %. Start the program behind the script yourself.');
+  if (args.some((a) => /[&|<>^%]/.test(a)) && READS_AGAIN.test(textOf(file) ?? 'set %*')) throw new Error('This script handles its arguments in a way that could run part of them as a command. RowRipple can\'t give it an argument with one of & | < > ^ %. Start the program behind the script yourself.');
   // Harmless ones go as they are, because a script may compare them.
   const line = [plain(file), ...args.map((a) => (/^[\w.\/\\:@+-]+$/.test(a) ? a : noVariable(quoted(a))))].join(' ');
   return { file: env['ComSpec'] || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
 }
 
-const READS_AGAIN = /^.*\b(?:set|call)\b.*%(?:\*|~?[a-z]*[1-9])/im;
+const READS_AGAIN = /^.*(?:\b(?:set|call|start)\s|(?:\bcmd(?:\.exe)?|%comspec%)"?\s+\/).*%(?:\*|~?[a-z]*[1-9])/im;
 const contents = (file: string): string | null => { try { return readFileSync(file, 'latin1'); } catch { return null; } };
 
 /** Tidy, but never a bare name, which cmd.exe would look for elsewhere too. */

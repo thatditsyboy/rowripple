@@ -115,7 +115,7 @@ test('our own failures end with 70, before the command where possible', limit, a
   const touch = js(adds(db, 'ran'));
   const cases: [string[], RegExp][] = [
     [['npm', 'test'], /Write the command after --/], [['--json', ...touch], /--json needs a value after it, as in: --json changes\.json/], [['--jsn', 'x', ...touch], /no option --jsn\. Did you mean --json\?/], [['--'], /command to run is missing/], [[], /command to run is missing/],
-    [['--nope=hunter2', ...touch], /has no option --nope\. For the list/], [['-x', ...touch], /no option -x\. Options of the command come after --/], [['postgres://u:hunter2@localhost/x', ...touch], /does not understand/],
+    [['--nope=hunter2', ...touch], /has no option --nope\. For the list/], [['-x', ...touch], /no option -x\. Options of the command come after --/], [['-phunter', ...touch], /no option -p\. /], [['--no', ...touch], /no option --no\. For the list/], [['postgres://u:hunter2@localhost/x', ...touch], /does not understand/],
     [['--settle', 'soon', ...touch], /number of seconds/], [['--settle', '1e9', ...touch], /at most 3600/], [['--json=', ...touch], /name of a file/],
     [['--json', db, ...touch], /names the database itself/], [['--json', `${db}-wal`, ...touch], /names the database itself/],
     [['--json', path.join(folder, 'no/such.json'), ...touch], /could not be written/], [['--json', folder, ...touch], /could not be written/],
