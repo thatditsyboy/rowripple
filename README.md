@@ -36,21 +36,51 @@ npx rowripple demo
 - **It says what it skipped.** Every table is checked, or named as not checked.
 - **It stays on your computer.** No account and no telemetry.
 
-## Use it on your own app
+## How to use it
 
-Start an app that uses Postgres on your computer. Then, in its folder:
+You need [Node](https://nodejs.org) 22.16 or newer in version 22, or Node 24 or newer, and an app that uses Postgres or SQLite on your computer.
+
+### 1. Start RowRipple
+
+Start your app as usual. Then, in its folder:
 
 ```sh
 npx rowripple
 ```
 
-It looks for the database address in `DATABASE_URL` and your `.env` files, and asks before it reads. When the page in your browser says "Ready", click something in your app. RowRipple compares a reading of the database from before the click with one from after it, and shows the rows that changed. Press "Start next action" before the next click.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-1-dark.png">
+  <img src="docs/images/step-1-light.png" width="800" alt="The terminal. RowRipple found the database shop in .env and asks: Read this database? The answer is yes.">
+</picture>
 
-For a SQLite file, name it:
+It looks for the database address in `DATABASE_URL` and your `.env` files, and asks before it reads. **For a SQLite file**, name it:
 
 ```sh
 npx rowripple --db ./app.db
 ```
+
+### 2. Wait for "Ready", then click in your app
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-2-dark.png">
+  <img src="docs/images/step-2-light.png" width="800" alt="The RowRipple page in the browser. It says: Ready. Click something in your app.">
+</picture>
+
+A page opens in your browser. When it says "Ready", do one thing in your app: press a button, send a form, place an order.
+
+### 3. Read the result
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-3-dark.png">
+  <img src="docs/images/step-3-light.png" width="800" alt="The result: 2 rows changed in 2 tables. One order was added, and the quantity in stock went from 12 to 11. Numbers 1 to 4 mark the parts explained below.">
+</picture>
+
+1. **How much changed.** RowRipple compared a reading from before your click with one from after it.
+2. **Which tables**, and whether rows were added, changed or removed.
+3. **Every changed row**, with the old value and the new one. Open a row to see all its columns.
+4. **Press "Start next action" before the next click.** Otherwise the clicks are counted together.
+
+A table that saves something all the time, such as a log? Press "Ignore this table". To stop RowRipple, press Ctrl+C in the terminal.
 
 ## See what a command changes
 
@@ -79,11 +109,16 @@ npx rowripple run --yes --json changes.json -- npm test
 ## Share a report
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.png">
-  <img src="docs/images/report-light.png" width="800" alt="A saved report of the same order, with all values hidden.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-4-dark.png">
+  <img src="docs/images/step-4-light.png" width="800" alt="The page Save a report. On the left, a tick box for each column. On the right, a preview in which all values are hidden.">
 </picture>
 
-"Save report" makes one HTML file. Every value is hidden until you tick its column. Table and column names stay visible, so read the preview first.
+"Save report" makes one HTML file. Every value is hidden until you tick its column. Table and column names stay visible, so read the preview first. The person you send it to sees something like this, here for the order in the demo:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.png">
+  <img src="docs/images/report-light.png" width="800" alt="A saved report of the demo order, with all values hidden.">
+</picture>
 
 ## What it can't see
 
