@@ -17,6 +17,7 @@ import { printable } from './find-db/address.ts';
 import { chooseDatabase } from './find-db/index.ts';
 import { sentenceFor, whyNotStarted } from './messages/errors.ts';
 import { RUN_HELP } from './messages/help.ts';
+import { optionProblem } from './options.ts';
 import { startOfScript } from './windows.ts';
 
 /** RowRipple itself failed. 70 is "internal software error" in the old sysexits list, and rare elsewhere. */
@@ -26,9 +27,9 @@ const CANNOT_START = 126;
 const LONGEST_WAIT = 3600;
 
 /** Replaced in tests. */
-export interface Tools { choose(db: string | undefined): Promise<Database | null>; open(database: Database, mayTakeLast: boolean): Promise<Reader> }
+export interface Tools { choose(db: string | undefined, yes: boolean): Promise<Database | null>; open(database: Database, mayTakeLast: boolean): Promise<Reader> }
 const REAL: Tools = {
-  choose: (db) => chooseDatabase({ db }),
+  choose: (db, yes) => chooseDatabase({ db, yes, isRun: true }),
   open: (database, mayTakeLast) => (database.kind === 'postgres' ? openPostgres(database, undefined, mayTakeLast) : openSqlite(database)),
 };
 
@@ -54,7 +55,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
     const jsonFile = removeOldResult(args);
     const options = optionsIn(args);
     if (options === 'help') { process.stdout.write(RUN_HELP); return 0; }
-    const database = await signals.orStop(tools.choose(options.db));
+    const database = await signals.orStop(tools.choose(options.db, options.yes));
     if (!database) return OUR_FAILURE; // chooseDatabase has said why
     // Before the command runs, so that a wrong path doesn't cost its result.
     if (options.json !== undefined) json = prepareJson(options.json, jsonFile, database);
@@ -81,7 +82,9 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
         say('\nPostgres had no connection to spare for the reading after --settle. This is the result from right after the command.\n');
       }
     }
-    say(`\n${resultText(result, { colour: hasColour(), late: new Set(late) })}`);
+    const ending = signals.interrupted() ? 'The command was stopped. Your app may still save something after this reading.\n' : exitCode !== 0 ? `The command ended with exit code ${exitCode}.\n` : '';
+    const hint = settleSeconds === 0 && ending === '' ? '\nRead right after the command ended. For rows that your app saves later, add --settle 5.\n' : '';
+    say(`\n${ending}${resultText(result, { colour: hasColour(), late: new Set(late) })}${hint}`);
     await json?.write({ ...result, run: { exitCode, settleSeconds, late } });
     return exitCode;
   } catch (e) {
@@ -96,7 +99,7 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
   }
 }
 
-const OPTIONS = { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, 'use-last-connection': { type: 'boolean' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } as const;
+const OPTIONS = { db: { type: 'string' }, table: { type: 'string', multiple: true }, json: { type: 'string' }, 'use-last-connection': { type: 'boolean' }, yes: { type: 'boolean' }, settle: { type: 'string' }, help: { type: 'boolean', short: 'h' } } as const;
 
 /** What belongs to RowRipple and not to the command. */
 function beforeCommand(args: readonly string[]): string[] {
@@ -126,7 +129,7 @@ function removeOldResult(args: readonly string[]): string | undefined {
   } catch { throw new Error('RowRipple could not check or delete the old file that --json names. Delete it yourself, then try again.'); }
 }
 
-interface Options { readonly db: string | undefined; readonly tables: readonly string[]; readonly json: string | undefined; readonly settle: number; readonly mayTakeLast: boolean; readonly command: readonly string[] }
+interface Options { readonly db: string | undefined; readonly tables: readonly string[]; readonly json: string | undefined; readonly settle: number; readonly mayTakeLast: boolean; readonly yes: boolean; readonly command: readonly string[] }
 
 function optionsIn(args: readonly string[]): Options | 'help' {
   const end = args.indexOf('--');
@@ -135,7 +138,7 @@ function optionsIn(args: readonly string[]): Options | 'help' {
     ({ values } = parseArgs({ args: beforeCommand(args), options: OPTIONS }));
   } catch {
     // Node's message can repeat an address with its password.
-    throw new Error('RowRipple does not understand these options. Write the command after --, as in: npx rowripple run -- npm test. For the options: npx rowripple run --help');
+    throw new Error(optionProblem(beforeCommand(args), OPTIONS, true) ?? 'RowRipple does not understand these options. Write the command after --, as in: npx rowripple run -- npm test. For the options: npx rowripple run --help');
   }
   if (values.help) return 'help';
   const command = end === -1 ? [] : args.slice(end + 1);
@@ -143,7 +146,7 @@ function optionsIn(args: readonly string[]): Options | 'help' {
   const settle = values.settle ?? '0';
   if (!/^\d+(\.\d+)?$/.test(settle) || Number(settle) > LONGEST_WAIT) throw new Error(`--settle needs a number of seconds, at most ${LONGEST_WAIT}.`);
   if (values.json === '') throw new Error('--json needs the name of a file, or - for standard output.');
-  return { db: values.db, tables: values.table ?? [], json: values.json, settle: Number(settle), mayTakeLast: values['use-last-connection'] ?? false, command };
+  return { db: values.db, tables: values.table ?? [], json: values.json, settle: Number(settle), mayTakeLast: values['use-last-connection'] ?? false, yes: values.yes ?? false, command };
 }
 
 function hasColour(): boolean {

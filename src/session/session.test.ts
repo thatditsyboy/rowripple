@@ -396,6 +396,50 @@ test('an app that takes the last connection while it gets ready does not end it;
   assert.equal(told.db.reads, 1);
 });
 
+test('a save while getting ready is said, until the next action', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await until('the first reading', () => db.reads === 1 && db.busy === 0);
+  await sleep(20);
+  db.save('orders', '2');
+  await s.ready;
+  assert.equal(s.state().isEarly, true);
+  await s.startNext();
+  assert.equal(s.state().isEarly, false);
+  const quiet = begin(fake().reader);
+  await quiet.ready;
+  assert.equal(quiet.state().isEarly, false);
+});
+
+test('a table that may not be read is tried again only when asked', async () => {
+  const { db, reader } = fake();
+  const { read } = reader;
+  reader.read = async (options) => {
+    const reading = await read(options);
+    const isMuted = (options?.muted ?? []).some((t) => t.name === 'jobs');
+    return { ...reading, tables: reading.tables.filter((t) => t.table.name !== 'jobs'), notChecked: [{ table: table('jobs'), code: isMuted ? 'muted' : 'hidden-rows', reason: 'rows may be hidden' }] };
+  };
+  const s = begin(reader);
+  await s.ready;
+  db.save('orders', '2');
+  await until('the row', () => ids(s)?.length === 1);
+  assert.deepEqual(db.asked.at(-1)!.muted!.map((t) => t.name), ['jobs']);
+  assert.equal(s.state().action!.result.notChecked[0]!.reason, 'rows may be hidden');
+  await s.checkNow();
+  assert.deepEqual(db.asked.at(-1)!.muted, []);
+});
+
+test('looks that are far apart are not taken for quiet', async () => {
+  const { db, reader } = fake();
+  // As with few free connections: a look now and then, and activity that never stops.
+  reader.openSignal = async () => ({ pace: 70, look: async () => String(++db.looks), async close() {} });
+  const s = begin(reader);
+  await s.ready;
+  const before = db.reads;
+  await sleep(1500);
+  assert.ok(db.reads - before >= 2 && db.reads - before <= 7, `${db.reads - before} readings`);
+});
+
 test('a refused reading does not end the watching if the signal never failed', async () => {
   const { db, reader } = fake();
   const s = begin(reader);

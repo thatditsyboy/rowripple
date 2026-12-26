@@ -56,8 +56,9 @@ export async function startPage(session: Session, database: string | null = null
     if (req.method === 'GET' && place === '') return send(200, pageHtml(current()), { 'content-type': 'text/html; charset=utf-8' });
     if (req.method === 'GET' && place === 'events') return stream(session, current, res);
     const reply = ({ status, headers, body }: Answer): void => send(status, body, headers);
-    if (req.method === 'GET' && place === 'save') {
-      const { action } = session.state();
+    if (req.method === 'GET' && (place === 'save' || place === 'save-previous')) {
+      const { action: current, previous } = session.state();
+      const action = place === 'save' ? current : previous;
       if (action === null) return send(303, '', { location: './' });
       const background = action.result.changes.filter((_, i) => action.background[i]).map((c) => c.table);
       return reply(saving.open(prepareSave(action.result, background, action.later.map((ms) => ms !== null)), remarkOn(action)));
@@ -88,9 +89,11 @@ export async function startPage(session: Session, database: string | null = null
 }
 
 /** The report has no place for this, so the person who saves it is told. */
-function remarkOn({ background }: NonNullable<SessionState['action']>): string | null {
+function remarkOn({ result, background }: NonNullable<SessionState['action']>): string {
   const rows = background.filter(Boolean).length;
-  return rows === 0 ? null : `The report also holds ${count(rows, 'row')} from tables that were already changing before your click. To leave them out, go back and stop checking those tables.`;
+  const clock = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB');
+  const about = `This report is about one action, from ${clock(result.from)} to ${clock(result.to)}.`;
+  return rows === 0 ? about : `${about} It also holds ${count(rows, 'row')} from tables that were already changing before your click. To leave them out, go back and ignore those tables.`;
 }
 
 /** Sends the parts of the page that differ from what this browser already has, whenever the session changes. */

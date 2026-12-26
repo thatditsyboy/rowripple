@@ -48,10 +48,10 @@ Your command's exit code is kept. For rows that are saved late, add `--settle 3`
 **For AI coding tools**, write the result as [JSON](docs/json.md):
 
 ```sh
-npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test
+npx rowripple run --yes --json changes.json -- npm test
 ```
 
-`--db` is needed when there is no terminal to ask in. The AI tool will see real values from your database.
+`--yes` takes the database that RowRipple finds, if there is only one. The AI tool will see real values from your database. Don't put a password after `--db`: other users of the computer can see it while RowRipple runs.
 
 ## Share a report
 
@@ -74,14 +74,14 @@ npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test
 <summary>More limits</summary>
 
 - "Look here" appears when RowRipple notices that rows added to one table are the same except for an id the app made up and times from this action. It doesn't notice every double: it stays silent about log tables, unusual ids, three or more rows that arrive at regular intervals, most large imports and tables that also lost rows, so look at the rows too.
-- RowRipple has been tested only on a Mac and with Postgres 17. Windows, Linux and other versions of Postgres are untested. Give it the address of Postgres itself, not of a connection pooler such as PgBouncer: if the pooler has few connections, your app may have to wait while RowRipple reads.
+- The automatic tests pass on a Mac, on Linux and on Windows, and with Postgres 13 to 18. With real apps, RowRipple was tried only on a Mac with Postgres 17. Give it the address of Postgres itself, not of a connection pooler such as PgBouncer: if the pooler has few connections, your app may have to wait while RowRipple reads.
 - A column that is added or dropped between the readings is not compared, and a note names it. A renamed table shows as all its old rows removed and all its new rows added. If a table is replaced by one with the same columns, their rows are compared one by one, without a note. Only if no column is the same are all rows shown as removed and added.
-- In a table without a primary key, an edited row shows as one removed and one added.
+- A row that was changed twice shows as one change, from its first value to its last. In a table without a primary key, an edited row shows as one removed and one added.
 - Only rows are compared. Counters (sequences), indexes, triggers, other structure and Postgres large objects are not.
-- RowRipple uses one connection to Postgres. If it is the last free one, RowRipple leaves it to your app and does not read. With --use-last-connection it takes that one for as long as a reading lasts, and your app may be refused a connection meanwhile. With fewer than 25 free, it connects only for moments, about once a second, and while it reads. A reading gives way when the connections run out, but one of a slow table can take up to 5 seconds to notice, or longer with --table. An app that needs every connection at just such a moment can still be refused one. RowRipple's own queries appear in the query log of your Postgres, if you keep one. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
+- RowRipple uses one connection to Postgres. If it is the last free one, RowRipple leaves it to your app and does not read. With --use-last-connection it takes that one for as long as a reading lasts, and your app may be refused a connection meanwhile. With fewer than 25 free, it connects only for moments, about once a second, and while it reads. A reading gives way when the connections run out, but one of a slow table can take up to 5 seconds to notice, or longer with --table. An app that needs every connection at just such a moment can still be refused one. RowRipple reads every table at the start, and again whenever something is saved on that Postgres server, also by other programs or in other databases. In between it asks up to ten times a second whether anything was saved. All this appears in the query log of your Postgres, if you keep one. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
 - Postgres money values are always shown like $12.34, whatever currency your database uses.
 - An app can attach a second SQLite file to its first one. RowRipple sees only the file you name, and can't notice the other.
-- While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked". RowRipple steps aside when a Postgres migration needs a table, but the migration can wait a moment.
+- While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked". RowRipple steps aside when a Postgres migration needs a table, but the migration can wait a moment. CREATE INDEX CONCURRENTLY waits for the end of a reading. If RowRipple is paused, for example with Ctrl+Z, Postgres ends its reading after 5 seconds.
 - RowRipple keeps what it reads in memory. A database with several hundred megabytes can need 1 to 1.5 GB. A very unusual SQLite file can keep RowRipple so busy that Ctrl+C does nothing. Close the terminal window then.
 
 </details>
@@ -99,14 +99,22 @@ Pick RowRipple to click in the app and read the result in a browser, or to send 
 
 ## Privacy
 
-- No telemetry, no account. RowRipple sends your data nowhere.
-- The database is opened read-only. Addresses on other computers are refused, but a tunnel looks local.
-- The live page shows real values. It opens only on your computer, and only with the secret address that RowRipple prints.
+- No telemetry, no account. RowRipple sends your data nowhere. Only `npx` contacts npm, to download it: 15 small packages, no install scripts.
+- Every reading of Postgres runs in a transaction that Postgres itself keeps read-only. SQLite files are opened read-only.
+- Addresses on other computers are refused, but a tunnel looks local. Through one, RowRipple would read that whole database, even production.
+- The live page shows real values. It opens only on your computer, and only with the secret address that RowRipple prints. The address stays in your browser's history and stops working when RowRipple stops.
 - `npx` uses files from the folder you are in. For an app you don't trust, start RowRipple in an empty folder and paste the address there.
 
 ## What it was tested with
 
-Postgres 17 and SQLite files, on Node 22.16 and 24.14, on a Mac with Apple silicon. Not tested: Linux, Windows, other Postgres versions. Needs Node 22.16 or newer in version 22, or Node 24 or newer.
+| | System | Postgres | Node |
+|---|---|---|---|
+| Automatic tests | Mac with Apple silicon | 17 | 24 |
+| | Linux (Ubuntu) | 13 to 18 | 24, and 22 with Postgres 17 |
+| | Windows Server 2025 | one version | 24 |
+| Real apps: Rails, Django, Next.js with Prisma, Knex | Mac | 17 | 24 |
+
+All automatic tests also cover SQLite files. Not tried: Docker itself, Windows 10 and 11, Macs with Intel chips. Needs Node 22.16 or newer in version 22, or Node 24 or newer.
 
 ## Something wrong?
 

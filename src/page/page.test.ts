@@ -33,9 +33,9 @@ test('a result names rows, values, both times and what was not checked', () => {
   const html = show({ views: [t('totals')], notes: ['a note'] });
   for (const part of ['4 rows changed in 3 tables.', '1 table not checked: payouts.', 'Not checked: 1', 'row-level security', '<bdi>12</bdi></del> → <ins><span class="sr">after </span><bdi>11</bdi>', '<td class="val"><bdi>12</bdi></td><td class="val"><bdi>11</bdi></td>', 'order_confirmed', 'totals', 'a note', 'Checked: 4 tables']) assert.ok(html.includes(part), part);
   assert.match(html, /Compared two readings of the database, taken at \d\d:\d\d:\d\d and \d\d:\d\d:\d\d\./);
-  assert.equal(pageData({ ...state, action: asAction({ changes: [] }) }).said, 'No changes in the 4 tables checked.');
+  assert.equal(pageData({ ...state, action: asAction({ changes: [] }) }).said, 'No rows changed in the 4 tables checked.');
   assert.ok(show({ notChecked: [] }).includes('Every table was checked.'));
-  assert.match(show({}), />Stop checking</);
+  assert.match(show({}), />Ignore this table</);
   const jobs = { action: asAction({ notChecked: [{ table: t('jobs'), code: 'muted', reason: 'you chose to stop checking it' }] }) };
   assert.match(page({ ...jobs, muted: [t('jobs')] }), /jobs<\/bdi><\/span>: you chose to stop checking it <form method="post" action="unmute">/);
   assert.doesNotMatch(page(jobs), /action="unmute"/, 'it is already checked again from the next action');
@@ -78,7 +78,7 @@ test('an action that was started before anything happened is not shown as a prev
   const nothing = { changes: [], findings: [] };
   assert.doesNotMatch(page({ previous: asAction(nothing) }), /Previous action/);
   assert.match(page({ previous: asAction() }), /Previous action: 4 rows changed/);
-  assert.match(page({ previous: asAction({ ...nothing, notes: ['The columns of a changed between the readings: added b.'] }) }), /Previous action: No changes/);
+  assert.match(page({ previous: asAction({ ...nothing, notes: ['The columns of a changed between the readings: added b.'] }) }), /Previous action: No rows changed/);
 });
 
 test('a folded row says how many columns it hides', () => {
@@ -103,6 +103,12 @@ test('while the connection is lost it does not promise that rows appear by thems
     assert.match(page({ watching }), /Not watching right now\./);
     assert.doesNotMatch(page({ watching }), /Ready\.|No activity|Watching 4/);
   }
+});
+
+test('an answer without changes, and a click that came too early, are said', () => {
+  assert.match(page({ action: asAction({ changes: [], findings: [] }, { newsAt: null }) }), /Nothing changed up to \d\d:\d\d:\d\d\. If you have already clicked, that click has saved nothing so far\./);
+  assert.match(page({ isEarly: true }), /Something was saved while RowRipple was getting ready\. That is not shown/);
+  assert.doesNotMatch(page({}), /Something was saved/);
 });
 
 test('the page names the database, as text', () => {
@@ -155,7 +161,7 @@ test('trouble is explained, with what to do', () => {
 test('without a result to trust it gives the reason, and never sounds like "nothing changed"', () => {
   const html = page({ error: 'RowRipple found a mistake in its own result, so it is not shown.' });
   for (const part of ['There is no result to show.', 'found a mistake in its own result', 'Watching 4 tables.', 'Check now', 'Start next action']) assert.ok(html.includes(part), part);
-  assert.doesNotMatch(html, /No activity|No changes|Every table|be checked|Click something/);
+  assert.doesNotMatch(html, /No activity|No rows changed|Every table|be checked|Click something/);
 });
 
 test('a finished action without a result says why, where the action before would stand', () => {
@@ -314,7 +320,7 @@ test('a report is saved from the live page, with its own strict headers', async 
   const page = await startPage(session);
   try {
     const headers = { origin: new URL(page.address).origin };
-    assert.doesNotMatch((await request(page.address)).body, /Save report/);
+    assert.doesNotMatch((await request(page.address)).body, />Save report</);
     assert.equal((await request(`${page.address}save`)).status, 303);
     set({ action: asAction({}, { background: [true, false, false, false], later: [null, 4200, null, null] }) });
     assert.match((await request(page.address)).body, /<a class="button" href="save">Save report<\/a>/);
@@ -326,7 +332,7 @@ test('a report is saved from the live page, with its own strict headers', async 
     assert.equal(file.body, frame.body);
     assert.match(file.body, /arrived later/);
     assert.match(file.body, /<h2 id="already">Already changing before the action<\/h2>[^]*orders/);
-    assert.match(String(file.headers['content-disposition']), /^attachment; filename="rowripple-report\.html"$/);
+    assert.match(String(file.headers['content-disposition']), /^attachment; filename="rowripple-report-[\d-]+\.html"$/);
     for (const answer of [screen, frame, file]) {
       assert.match(String(answer.headers['content-security-policy']), /^default-src 'none'; style-src 'sha256-/);
       assert.deepEqual([answer.headers['cache-control'], answer.headers['x-content-type-options'], answer.headers['cross-origin-resource-policy']], ['no-store', 'nosniff', 'same-origin']);

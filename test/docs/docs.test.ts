@@ -38,7 +38,7 @@ const TRIED = [
   'npx rowripple',
   'npx rowripple --db ./app.db',
   'npx rowripple run --db ./app.db -- npm test',
-  'npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test',
+  'npx rowripple run --yes --json changes.json -- npm test',
 ];
 test('every command in the README is tried below', () => assert.deepEqual(blocks(README, 'sh'), TRIED));
 
@@ -98,7 +98,7 @@ for (const command of [TRIED[0]!, TRIED[2]!]) {
     let out = '';
     for await (const part of child.stdout) {
       out += part;
-      if (/^Ready\.[^]*Press Ctrl\+C/m.test(out)) child.kill('SIGINT');
+      if (/^Ready\.[^]*Ctrl\+C/m.test(out)) child.kill('SIGINT');
     }
     assert.equal(await ended, 0);
     assert.match(out, /http:\/\/127\.0\.0\.1:/);

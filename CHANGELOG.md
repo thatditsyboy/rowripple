@@ -11,5 +11,7 @@ First version.
 - `npx rowripple run -- <command>`: the rows a command changed, for Postgres and SQLite, also as JSON.
 - Every table that was not checked is named, with a reason.
 - A hint when the same row seems to be added twice.
-- A report as one HTML file, or as text for a pull request. Values stay hidden until you tick their column.
+- A report as one HTML file, or as text for GitHub. Values stay hidden until you tick their column, and columns that look like secrets are marked.
+- RowRipple leaves the last free Postgres connection to your app. `--use-last-connection` changes that.
+- `--yes` takes the database that RowRipple finds, for scripts and AI coding tools.
 - `npx rowripple limits`: what RowRipple can't see or promise.

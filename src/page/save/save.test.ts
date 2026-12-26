@@ -34,7 +34,7 @@ test('what is saved is byte for byte what was previewed', () => {
   const saved = screens.file(form(second, ...ticks));
   assert.equal(saved.body, framed(screens, second));
   assert.match(saved.body, /order_confirmed[^]*<bdi>12<\/bdi> → <bdi>11<\/bdi>/);
-  assert.equal(saved.headers['content-disposition'], 'attachment; filename="rowripple-report.html"');
+  assert.match(saved.headers['content-disposition']!, /^attachment; filename="rowripple-report-\d{4}-\d\d-\d\d-\d\d-\d\d\.html"$/);
 });
 
 test('nothing is saved if the ticks are not those of the preview', () => {
@@ -62,7 +62,7 @@ test('ticking a linked column warns on the screen, and the file does not hold th
   const first = screens.open(prepareSave(shopResult), null);
   assert.match(first.body, /<bdi>order_id<\/bdi><\/span> <span class="dim">linked/);
   const second = screens.update(form(first, box(first.body, 'emails', 'order_id')));
-  assert.match(second.body, /class="box warn"><bdi>The columns you ticked can also give away hidden values in public\.orders\.id/);
+  assert.match(second.body, /class="box warn"><bdi>The columns you ticked can also give away hidden values in orders\.id/);
   assert.doesNotMatch(framed(screens, second), /give away/);
 });
 

@@ -53,7 +53,7 @@ function assertHarmless(html: string, where: string, policy: string | null): Mar
     assert.ok(TAGS.has(name), `${where}: <${name}> is not ours`);
     for (const [attribute, value] of attributes) {
       assert.ok(ATTRIBUTES.has(attribute), `${where}: <${name} ${attribute}> is not ours`);
-      if (attribute === 'href') assert.match(value, /^(#[\w-]+|save|\.\/)$/, `${where}: a link leads elsewhere`);
+      if (attribute === 'href') assert.match(value, /^(#[\w-]+|save|save-previous|\.\/)$/, `${where}: a link leads elsewhere`);
       if (attribute === 'src') assert.match(value, /^preview-[\w-]+$/, `${where}: something is loaded from elsewhere`);
       if (attribute === 'action' || attribute === 'formaction') assert.match(value, /^(check|next|mute|unmute|normal|save|file)$/);
     }
@@ -111,7 +111,7 @@ for (const [label, fresh, skip] of [['Postgres', freshPostgres, !SERVER && NO_SE
           assert.match(report.text, /Look here: emails"><img src=x onerror=boom\(\)> got 2 rows/);
           assert.match(report.text, /Rows of loose'><svg onload=boom\(\)> could not be matched by a key/);
           assert.doesNotMatch(saved.copy.replaceAll(/<code>[^]*?<\/code>/g, ''), /[@#]\w|\]\(|~~/, 'something outside <code> could mention or link');
-          assert.equal(saved.headers.get('content-disposition'), 'attachment; filename="rowripple-report.html"');
+          assert.match(saved.headers.get('content-disposition')!, /^attachment; filename="rowripple-report-[\d-]+\.html"$/);
         }
       });
     } finally { await db.close(); }

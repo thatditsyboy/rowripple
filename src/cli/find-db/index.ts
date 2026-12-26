@@ -12,23 +12,23 @@ export type Next =
   | { readonly kind: 'confirm'; readonly question: string; /** What Enter alone means. */ readonly enterIsYes: boolean }
   | { readonly kind: 'choose' | 'type'; readonly question: string };
 
-const USE_DB = 'npx rowripple --db postgres://USER:PASSWORD@localhost:5432/NAME';
+const useDb = (isRun: boolean): string => `npx rowripple ${isRun ? 'run ' : ''}--db postgres://USER@localhost:5432/NAME${isRun ? ' -- npm test' : ''}`;
 
 const PASTE = 'Paste the address of the local database, such as\npostgres://USER:PASSWORD@localhost:5432/NAME (it stays hidden), or press Enter to stop: ';
 
 /** A choice of one key, on one screen. */
 const MOST_CHOICES = 9;
 
-export function decide({ candidates, copies, refused, unclear }: Found, interactive: boolean, folder: string): Next {
+export function decide({ candidates, copies, refused, unclear }: Found, interactive: boolean, folder: string, isRun = false): Next {
   const [first] = candidates;
   const whole = first ? undefined : repositoryAround(folder);
   const shown = candidates.slice(0, MOST_CHOICES);
   const lines = (sentences: readonly string[]): string => sentences.slice(0, MOST_CHOICES).map((sentence) => `${sentence}\n`).join('');
   const notes = lines(first ? refused : [...refused, ...unclear]);
-  const nothing = refused.length > 0 && !first ? notes : `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (${PLACES}).\nRowRipple looked in ${printable(folder)}. ${whole ? `It is part of ${printable(whole)}. If the address is kept there, go there and try again.` : "If that is not the app's folder, go there and try again."}\n`;
+  const nothing = refused.length > 0 && !first ? notes : `${notes}No complete database address found in ${printable(folder)}. ${whole ? `It is part of ${printable(whole)}. If the address is kept there, go there and try again.` : "If that is not the app's folder, go there and try again."}\nRowRipple looked in DATABASE_URL and in ${FILES.join(', ')} (${PLACES}).\n`;
   if (!interactive) {
     const list = shown.map((c) => `Found in ${c.source}: ${c.label}.\n`).join('');
-    return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. Say which database to read: ${USE_DB}\n` };
+    return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. ${isSure(candidates) ? 'To read the one it found, add --yes.' : ''}${isSure(candidates) ? ' To name another' : 'Say which database to read'}: ${useDb(isRun)}\n` };
   }
   if (!first) return { kind: 'type', question: `${nothing}To see RowRipple on a small demo shop instead: npx rowripple demo\n${PASTE}` };
   const hidden = copies > 0 ? `Not offered: ${copies} test, shadow or replica ${copies === 1 ? 'database' : 'databases'}. Use --db for those.\n` : '';
@@ -42,9 +42,16 @@ export function decide({ candidates, copies, refused, unclear }: Found, interact
   return { kind: 'choose', question: `${notes}${hidden}Found ${candidates.length} databases:\n${list}${more}Which one should RowRipple read? [1-${shown.length}, Enter for none] ` };
 }
 
+/** Exactly one, and nothing speaks against it. */
+const isSure = (candidates: Found['candidates']): boolean => candidates.length === 1 && candidates[0]!.doubt === undefined;
+
 export interface Options {
   /** The value of --db. */
   readonly db?: string | undefined;
+  /** Take the database it finds without asking, if there is only one and no doubt about it. */
+  readonly yes?: boolean | undefined;
+  /** For the advice in messages. */
+  readonly isRun?: boolean;
   readonly folder?: string; readonly env?: Env; readonly terminal?: Terminal;
   readonly localhost?: () => Promise<readonly string[]>;
 }
@@ -68,7 +75,12 @@ async function choose(options: Options, screen: Terminal): Promise<Database | nu
   if (db !== undefined) return use(db, 'The address after --db');
 
   const found = search(folder, env, localhost);
-  const next = decide(found, screen.interactive, folder);
+  if (options.yes && isSure(found.candidates)) {
+    const [only] = found.candidates;
+    screen.write(`Using ${only!.label} (found in ${only!.source}).\n`);
+    return only!.database;
+  }
+  const next = decide(found, screen.interactive, folder, options.isRun);
   if (next.kind === 'stop') { screen.write(next.message); return null; }
   const ask = async (question: string, hidden: boolean): Promise<string | undefined> => (await screen.ask(question, hidden))?.trim();
   if (next.kind !== 'type') {

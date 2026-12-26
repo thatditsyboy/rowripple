@@ -19,6 +19,9 @@ export interface LocalClient extends Client {
  * Every setting lasts only until the end of the transaction. A connection pooler may hand the same server
  * connection to the app next, and it must find it as it was.
  *
+ * If RowRipple itself is paused during a reading, as Ctrl+Z does, Postgres ends its connection soon. Otherwise its
+ * lock could hold up a migration without end.
+ *
  * These come before anything else that Postgres could look up by name, because an app can define its own
  * function or operator with the name of a built-in one, and that could even write.
  *
@@ -26,9 +29,10 @@ export interface LocalClient extends Client {
  * filter, instead of quietly returning fewer rows. The settings after it decide how values look as text.
  * They are fixed, so that a changed setting can neither look like a changed row nor round a small change away.
  */
+const LONGEST_PAUSE = 5000;
 const beginReading = (version: number): string => `BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;
   ${version >= 17 ? 'SET LOCAL transaction_timeout = 0;' : ''} SET LOCAL search_path = pg_catalog;
-  SET LOCAL statement_timeout = 60000; SET LOCAL lock_timeout = 2000; SET LOCAL idle_in_transaction_session_timeout = 0;
+  SET LOCAL statement_timeout = 60000; SET LOCAL lock_timeout = 2000; SET LOCAL idle_in_transaction_session_timeout = ${LONGEST_PAUSE};
   SET LOCAL row_security = off; SET LOCAL TimeZone = 'UTC'; SET LOCAL DateStyle = 'ISO, YMD'; SET LOCAL IntervalStyle = 'postgres';
   SET LOCAL bytea_output = 'hex'; SET LOCAL extra_float_digits = 1; SET LOCAL lc_monetary = 'C'; SET LOCAL quote_all_identifiers = off`;
 

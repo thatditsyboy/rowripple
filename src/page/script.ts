@@ -53,10 +53,11 @@ events.onmessage = ({ data }) => inPlace(() => {
 events.onerror = () => {
   const note = document.createElement('p');
   note.className = 'box trouble';
-  note.textContent = 'RowRipple has stopped, so this page no longer updates. Start it again in the terminal.';
+  note.textContent = 'RowRipple has stopped, so this page no longer updates and saves no more reports. Start it again in the terminal.';
   document.getElementById('trouble').replaceChildren(note);
   document.getElementById('activity').textContent = 'Stopped.';
   for (const button of document.querySelectorAll('button')) button.disabled = true;
+  for (const link of document.querySelectorAll('a.button')) link.removeAttribute('href');
 };
 
 /** Paper can't be opened, so everything is. */

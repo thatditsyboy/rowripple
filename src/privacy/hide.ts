@@ -1,18 +1,20 @@
 import { tableId, tableName, type Change, type NotCheckedCode, type Result, type Row, type TableRef } from '../core/result.ts';
 import { choiceId, linkedColumns, type ColumnChoice } from './linked.ts';
-import { standIns } from './names.ts';
+import { seemsToHold, standIns } from './names.ts';
 import { SAVED_FORMAT, seal, type SavedCell, type SavedColumn, type SavedResult, type SavedRow, type SavedTable } from './saved.ts';
 
 /** One line of the save screen, with the real names. Every line starts unticked. */
 export interface OfferedColumn extends ColumnChoice {
   /** A sentence naming the hidden columns that ticking this one can also give away, if any. */
   readonly warning: string | null;
+  /** What its name suggests, for a mark in the list. */
+  readonly holds: 'secret' | 'personal' | null;
 }
 
 export interface Preview {
   /** Save this very object. */
   readonly report: SavedResult;
-  /** What the ticks can give away besides the ticked columns. For the save screen only: it holds real names. */
+  /** What the ticks can give away: likely secrets and personal data, and hidden values that they imply. For the save screen only: it holds real names. */
   readonly warning: string | null;
 }
 
@@ -89,7 +91,7 @@ export function prepareSave(result: Result, background: readonly TableRef[] = []
   const offered = new Set(columns.map(choiceId));
   const alsoRevealed = linkedColumns(result.links, columns);
   return {
-    columns: columns.map((c) => ({ ...c, warning: warn('Ticking this column', alsoRevealed([c])) })),
+    columns: columns.map((c) => ({ ...c, warning: warn('Ticking this column', alsoRevealed([c])), holds: seemsToHold(c.column) })),
     preview(ticked) {
       const show = new Set(ticked.map(choiceId));
       if ([...show].some((id) => !offered.has(id))) throw new Error('A ticked column is not part of this result. Open the save screen again and choose from its list.');
@@ -105,16 +107,27 @@ export function prepareSave(result: Result, background: readonly TableRef[] = []
         }),
       }));
       const saved: Omit<SavedResult, symbol> = { ...unticked, rows };
-      return { report: seal(saved), warning: warn('The columns you ticked', alsoRevealed(ticked)) };
+      return { report: seal(saved), warning: [warnOfNames(ticked), warn('The columns you ticked', alsoRevealed(ticked))].filter(Boolean).join(' ') || null };
     },
   };
 }
 
+function listed(columns: readonly ColumnChoice[]): string {
+  const names = columns.map((c) => `${tableName(c.table).replace(/^public\./, '')}.${c.column}`);
+  return names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+}
+
+function warnOfNames(ticked: readonly ColumnChoice[]): string | null {
+  const [secret, personal] = (['secret', 'personal'] as const).map((kind) => ticked.filter((c) => seemsToHold(c.column) === kind)) as [ColumnChoice[], ColumnChoice[]];
+  return [
+    secret.length > 0 ? `Going by the name, ${listed(secret)} may hold a password, a key or something else that lets somebody log in. Hide it again, unless you are sure.` : '',
+    personal.length > 0 ? `Going by the name, ${listed(personal)} may hold personal data.` : '',
+  ].filter(Boolean).join(' ') || null;
+}
+
 function warn(what: string, revealed: readonly ColumnChoice[]): string | null {
   if (revealed.length === 0) return null;
-  const names = revealed.map((c) => `${tableName(c.table)}.${c.column}`);
-  const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
-  return `${what} can also give away hidden values in ${list}, because the database links these columns.`;
+  return `${what} can also give away hidden values in ${listed(revealed)}, because the database links these columns.`;
 }
 
 function cell(row: Row | null, column: string, shown: boolean): SavedCell {

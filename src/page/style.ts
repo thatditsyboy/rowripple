@@ -21,7 +21,7 @@ a{color:inherit;text-decoration-color:var(--edge);text-underline-offset:.2em}a:h
 .bar b{font-weight:650}#database{font-size:.9rem;overflow-wrap:anywhere}#activity{margin-right:auto;font-size:.9rem;color:var(--dim)}
 #buttons{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
 button,a.button{font:inherit;font-size:.9rem;min-height:2.5rem;padding:.3rem .8rem;border:1px solid var(--edge);border-radius:6px;background:var(--panel);color:inherit;cursor:pointer}
-a.button{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}button:hover,a.button:hover{border-color:currentColor}button.main{background:var(--ink);border-color:var(--ink);color:var(--bg)}button:disabled{opacity:.5;cursor:default}
+a.button{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}button:hover,a.button:hover{border-color:currentColor}button.main{background:var(--ink);border-color:var(--ink);color:var(--bg)}button:disabled,a.button:not([href]){opacity:.5;cursor:default}
 button.small{min-height:1.75rem;padding:.05rem .6rem;font-size:.85rem;font-family:system-ui,sans-serif;font-weight:400}
 
 h1{margin:2.25rem 0 .5rem;font-size:clamp(1.6rem,5vw,2.4rem);line-height:1.15;letter-spacing:-.02em;text-wrap:balance}

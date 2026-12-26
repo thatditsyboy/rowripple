@@ -13,14 +13,14 @@ It reads the database before and after a click, and compares the two readings.
 Press "Start next action" on the page before each new click.
 
   --db <address>   name it yourself: --db postgres://dev@localhost:5432/shop
-  --table <name>   wait for this large table; others are skipped after 5 seconds
-  More: --version, and --json, --settle, --use-last-connection (run --help)
+  --table <name>   give this table more than 5 seconds; it must fit in memory
+  More: --version, and --json, --settle, --yes and others (see run --help)
 
 Good to know (all limits: npx rowripple limits):
 ${LIMITS.slice(0, IN_HELP).map(({ text }) => wrapped(text, '    ', '  - ')).join('\n')}
 
-Passwords: what you type after --db stays in your shell's history. Leave --db
-out, wait until RowRipple asks for the address, and only then paste it.
+Passwords: others on this computer can see what follows --db. Leave --db out,
+wait until RowRipple asks for the address, and only then paste it.
 Apps you don't trust: npx uses files from the folder you are in, so that folder
 can replace RowRipple. Start it in an empty folder and paste the address there.
 `;
@@ -43,8 +43,9 @@ For a pipe, start a shell yourself: -- sh -c "a | b"
 
   --db <address>      Postgres address or SQLite file. Without it, RowRipple
                       looks for one and asks.
-  --table <name>      wait for this large Postgres table, however long it takes;
-                      others are skipped after 5 seconds and named
+  --yes               take the one it finds without asking, if there is only one
+  --table <name>      give this Postgres table more than 5 seconds; it must fit
+                      in memory. Tables that are skipped are always named
   --json <file>       also write the whole result as JSON, with real values
   --json -            write it to standard output; what the command prints there
                       then goes to standard error

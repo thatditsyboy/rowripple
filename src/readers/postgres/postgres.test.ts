@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
 import type { TestContext } from 'node:test';
@@ -441,6 +441,18 @@ withDatabase('it counts the free connections of the whole server as Postgres doe
   try {
     for (const user of [plain, boss]) { const [ours, right] = await ask(user); assert.equal(ours, right, user); }
   } finally { await db.sql.query(`DROP ROLE ${plain}; DROP ROLE ${boss}`); }
+});
+
+if (process.platform !== 'win32') withDatabase('a reading that is paused, as with Ctrl+Z, is ended by Postgres', SOME, async (db) => {
+  await db.sql.query(`ALTER DATABASE ${db.name} SET idle_in_transaction_session_timeout = 0`);
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `const { connect, inReading } = await import(process.argv[1]); const t = JSON.parse(process.argv[2]); const c = await connect({ ...t, password: () => t.password }, t.hosts[0]);
+    await inReading(c, async () => { await c.query('LOCK TABLE public.t IN ACCESS SHARE MODE'); console.log('reading'); process.kill(process.pid, 'SIGSTOP'); });`, import.meta.resolve('./connection.ts'), JSON.stringify({ ...db.target, password: db.target.password() })], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await once(child.stdout, 'data');
+    const began = Date.now();
+    await db.sql.query("SET lock_timeout = '9s'; ALTER TABLE t ADD COLUMN x int");
+    assert.ok(Date.now() - began > 1000, 'the reading held no lock');
+  } finally { child.kill('SIGKILL'); }
 });
 
 withDatabase('waiting for a locked table, it still gives way', SOME, async (db) => {

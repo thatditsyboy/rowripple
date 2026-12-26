@@ -30,6 +30,9 @@ const lockedPage = (style: string): string => `default-src 'none'; style-src ${p
 const REPORT_POLICY = lockedPage(REPORT_STYLE);
 const GONE: Answer = { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' }, body: 'This save screen is closed. Open it again from the live page.\n' };
 
+/** As 2026-12-31-23-59, on this computer's clock. */
+const localTime = (): string => new Date().toLocaleString('sv').slice(0, 16).replace(/[ :]/g, '-');
+
 export function saveScreens(): SaveScreens {
   const screens = new Map<string, Open>();
   const newId = (): string => randomBytes(12).toString('base64url');
@@ -61,7 +64,7 @@ export function saveScreens(): SaveScreens {
       if (screen.previewId !== form.get('preview') || ticks.size !== screen.ticks.size || [...ticks].some((i) => !screen.ticks.has(i))) {
         return show(id, screen, ticks, 'Nothing was saved yet, because your choice changed after the preview was made. This is the new preview. Look at it, then save.');
       }
-      return { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${REPORT_POLICY}; frame-ancestors 'none'`, 'content-disposition': `attachment; filename="${REPORT_FILE}"` }, body: screen.file };
+      return { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${REPORT_POLICY}; frame-ancestors 'none'`, 'content-disposition': `attachment; filename="${REPORT_FILE.replace('.html', `-${localTime()}.html`)}"` }, body: screen.file };
     },
     preview(id) {
       const framed = (policy: string, body: string): Answer => ({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${policy}; frame-ancestors 'self'` }, body });

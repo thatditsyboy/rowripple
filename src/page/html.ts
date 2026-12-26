@@ -117,7 +117,7 @@ function tableHtml({ table, rows, ...data }: TableData, where: Where): string {
     return rowHtml(row, `${id} ${seen.get(id)}`, sameColumns && i !== ROWS_AT_ONCE);
   });
   const folded = all.slice(ROWS_AT_ONCE);
-  const buttons = { current: () => button('mute', 'Stop checking', 'small', table), background: () => button('normal', 'Treat as normal', 'small', table, 'Count its changes as yours, now and later'), previous: () => '' }[where]();
+  const buttons = { current: () => button('mute', 'Ignore this table', 'small', table), background: () => button('normal', 'Treat as normal', 'small', table, 'Count its changes as yours, now and later'), previous: () => '' }[where]();
   return `<section class="table" id="${anchor(where, table)}" ${key(where, 'table', table.id)}><header><h3>${name(table.name)}</h3><span class="counts">${counts(data)}</span>${buttons}</header>
 ${all.slice(0, ROWS_AT_ONCE).join('')}${folded.length === 0 ? '' : `<details class="more" ${key('more')}><summary>Show ${count(folded.length, 'more row')}</summary>${folded.join('')}</details>`}${
   rows.length < total ? `<p class="cut dim" ${key('cut')}>Only ${rows.length.toLocaleString('en')} of ${count(total, 'row')} are listed here.</p>` : ''}</section>`;
@@ -179,7 +179,7 @@ export function partsOf(data: PageData): Parts {
     limits: `${data.next === null || data.secondClick !== null ? '' : `<p ${key('next')}>${esc(data.next)}</p>`}<p class="dim" ${key('limits')}>${action === null ? '' : `${esc(action.times)} `}${data.notChecked === null ? '' : action === null || action.notChecked.length === 0 ? text(data.notChecked) : `<a href="#current-not-checked">${text(data.notChecked)}</a>`}${
       action?.background ? ` <a href="#background">${action.tables.length === 0 ? 'Show these rows.' : esc(action.background.headline)}</a>` : ''}${action?.cut ? ` ${esc(action.cut)}` : ''}</p>${data.secondClick === null ? '' : `<div class="box second" ${key('second click')}><p>${esc(data.secondClick)}</p>${button('next', 'Start next action')}</div>`}${action === null ? '' : besideHeadline(action, 'current')}`,
     action: action === null ? '' : detailsHtml(action, 'current'),
-    previous: data.previousError !== null ? `<p class="box trouble" ${key('previous error')}>Previous action: ${esc(data.previousError)}</p>` : previous === null ? '' : `<details class="part" ${key('previous')}><summary>Previous action: ${esc(previous.headline)}</summary><div><p class="dim">${esc(previous.times)}${previous.cut === null ? '' : ` ${esc(previous.cut)}`}</p>${besideHeadline(previous, 'previous')}${detailsHtml(previous, 'previous')}</div></details>`,
+    previous: data.previousError !== null ? `<p class="box trouble" ${key('previous error')}>Previous action: ${esc(data.previousError)}</p>` : previous === null ? '' : `<details class="part" ${key('previous')}><summary>Previous action: ${esc(previous.headline)}</summary><div><p><a class="button" href="save-previous">Save report of this action</a></p><p class="dim">${esc(previous.times)}${previous.cut === null ? '' : ` ${esc(previous.cut)}`}</p>${besideHeadline(previous, 'previous')}${detailsHtml(previous, 'previous')}</div></details>`,
   };
 }
 
@@ -197,7 +197,7 @@ export function pageHtml(data: PageData): string {
 <div id="limits">${parts.limits}</div>
 <div id="action">${parts.action}</div>
 <div id="previous">${parts.previous}</div>
-<p class="dim foot">This page shows real values from your database. Only this computer can open it.</p>
+<p class="dim foot">This page shows real values from your database. To show it to somebody, use "Save report" and not a screenshot. Only this computer can open the page.</p>
 </main><script>${SCRIPT}</script></body></html>
 `;
 }

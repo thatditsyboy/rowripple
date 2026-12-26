@@ -37,7 +37,7 @@ test('help shows the most important limits and where to find the rest', async ()
   LIMITS.forEach(({ text }, i) => assert.equal(flat.includes(text), i < IN_HELP, text));
   assert.equal(IN_HELP, 3);
   assert.ok(LIMITS.length <= 14, 'nobody reads a longer list');
-  for (const topic of [/only on a Mac and with Postgres 17/, /added or dropped/, /renamed table/, /replaced by one with the same columns/, /migration/, /query log/, /without a primary key/, /sequences/, /large objects/, /PgBouncer/]) assert.ok(LIMITS.some(({ text }) => topic.test(text)), String(topic));
+  for (const topic of [/only on a Mac with Postgres 17/, /added or dropped/, /renamed table/, /replaced by one with the same columns/, /migration/, /query log/, /without a primary key/, /sequences/, /large objects/, /PgBouncer/]) assert.ok(LIMITS.some(({ text }) => topic.test(text)), String(topic));
   assert.match(HELP, /npx rowripple limits/);
   const all = await rowripple(['limits']);
   assert.deepEqual([all.code, all.out, all.err], [0, limitsText(), '']);
@@ -53,7 +53,8 @@ test('help and version are answered without looking for a database', async () =>
 
 test('a mistake on the command line is explained, and never repeated', async () => {
   const wrong: [string[], RegExp][] = [
-    [['--dbs=postgres://u:hunter2@localhost/x'], /does not know one of these options.*npx rowripple --help/], [['--db'], /a value is missing after it/],
+    [['--dbs=postgres://u:hunter2@localhost/x'], /has no option --dbs\. Did you mean --db\? For the list: npx rowripple --help/], [['--db'], /--db needs a value after it/],
+    [['--db', 'postgres://u:hunter2@localhost/x', 'run', '--', 'true'], /Write run first/], [['--json', 'x.json'], /--json works only with run/], [['curl', '-s', 'x'], /no option -s\. To see which rows a command changes/], [['--hunter2x'], /does not understand/],
     [['postgres://u:hunter2@localhost/x'], /write --db before it, as in/], [['./app.db'], /write --db before it/],
     [['npm', 'test'], /does not know this command\. .*npx rowripple run -- npm test/], [['demo', 'hunter2'], /does not know this command/],
   ];

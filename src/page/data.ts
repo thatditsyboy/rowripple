@@ -120,7 +120,10 @@ export function pageData(state: SessionState, app: AppLink | null = null, databa
       action === null && !isAway ? `Watching ${count(start!.tables, 'table')}.` : '',
     ].filter(Boolean).join(' '),
     next: !isReady ? 'This takes a few seconds. What you click now may not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
-      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : isAway ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
+      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : isAway ? null
+      : action !== null && action.result.changes.length === 0 ? `Nothing changed up to ${clock(action.result.to)}. If you have already clicked, that click has saved nothing so far.`
+      : action === null && state.isEarly ? 'Something was saved while RowRipple was getting ready. That is not shown, so if it was your click, do it again.'
+      : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [
       state.watching === 'lost' ? 'RowRipple lost its connection to the database and keeps trying to get it back. Until then, new changes don\'t appear by themselves; "Check now" works as soon as the database does.' : '',
       state.watching === 'crowded' ? 'The database is about to run out of free connections, so RowRipple leaves the last one to your app. It looks every 30 seconds whether there is room again, and then shows what changed meanwhile. Until then, "Check now" may not work, unless you started RowRipple with --use-last-connection.' : '',
@@ -167,7 +170,7 @@ export function headline({ result, background }: Pick<Action, 'result' | 'backgr
   const own = result.changes.filter((_, i) => !background[i]);
   if (own.length > 0) return `${count(own.length, 'row')} changed in ${count(tablesIn(own), 'table')}.`;
   if (result.checked.length === 0) return result.notChecked.length > 0 ? 'Nothing could be checked.' : 'This database has no tables to check.';
-  if (result.changes.length === 0) return `No changes in the ${count(result.checked.length, 'table')} checked.`;
+  if (result.changes.length === 0) return `No rows changed in the ${count(result.checked.length, 'table')} checked.`;
   const names = [...new Map(result.changes.map((c) => [tableId(c.table), named(c.table).name])).values()];
   return `${count(result.changes.length, 'row')} changed in ${someOf(names)}, which ${names.length === 1 ? 'was' : 'were'} already changing before your click.`;
 }

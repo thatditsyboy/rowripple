@@ -84,7 +84,7 @@ test('--use-last-connection reaches the reader, in both ways to start', { skip }
     for (const [before, after] of [[[], []], [['run'], ['--', process.execPath, '-e', '0']]] as const) {
       assert.match(await program(...before, '--db', url.href, ...after), /about to run out of free connections/);
       await new Promise((r) => setTimeout(r, 200));
-      assert.match(await program(...before, '--use-last-connection', '--db', url.href, ...after), before.length ? /No changes in|no tables|Nothing could be checked/ : /^Ready\./m);
+      assert.match(await program(...before, '--use-last-connection', '--db', url.href, ...after), before.length ? /No rows changed in|no tables|Nothing could be checked/ : /^Ready\./m);
       await new Promise((r) => setTimeout(r, 200));
     }
   } finally {

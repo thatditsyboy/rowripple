@@ -4,7 +4,7 @@ import { mock, test } from 'node:test';
 import { shopResult, t } from '../../test/fixtures/shop.ts';
 import { FORMAT, problems, tableId, type Change, type NotCheckedCode, type Result, type Row, type Value } from '../core/result.ts';
 import { assertSaved, prepareSave, tableName, type ColumnChoice, type SavedResult, type SavedRow, type SavedTable } from './index.ts';
-import { looksLikeData } from './names.ts';
+import { looksLikeData, seemsToHold } from './names.ts';
 
 const save = (result: Result, ticked: readonly ColumnChoice[] = []): SavedResult => prepareSave(result).preview(ticked).report;
 const rowsOf = (saved: SavedResult, table: string): SavedRow[] => saved.rows.filter((r) => r.table.name === table);
@@ -212,12 +212,12 @@ const added = (table: string, after: Row): Change => ({ table: t(table), kind: '
 test('a tick says which hidden columns it also gives away', () => {
   const draft = prepareSave(shopResult);
   const warning = (column: string) => draft.columns.find((c) => `${c.table.name}.${c.column}` === column)!.warning;
-  assert.equal(warning('emails.order_id'), 'Ticking this column can also give away hidden values in public.orders.id, because the database links these columns.');
-  assert.match(warning('orders.id')!, / in public\.emails\.order_id, because/);
+  assert.equal(warning('emails.order_id'), 'Ticking this column can also give away hidden values in orders.id, because the database links these columns.');
+  assert.match(warning('orders.id')!, / in emails\.order_id, because/);
   assert.equal(warning('orders.total'), null);
 
   const [orderId, id] = [{ table: t('emails'), column: 'order_id' }, { table: t('orders'), column: 'id' }];
-  assert.match(draft.preview([orderId]).warning!, /^The columns you ticked can also give away hidden values in public\.orders\.id,/);
+  assert.match(draft.preview([orderId]).warning!, /^The columns you ticked can also give away hidden values in orders\.id,/);
   assert.ok(!JSON.stringify(draft.preview([orderId]).report).includes('give away'), 'a warning names hidden columns, so it must stay out of the report');
   assert.equal(draft.preview([]).warning, null);
   assert.equal(draft.preview([orderId, id]).warning, null, 'nothing is hidden at the other end any more');
@@ -239,10 +239,10 @@ test('warnings follow chains of links, also through tables that did not change',
   const warnings = Object.fromEntries(prepareSave(result).columns.map((c) => [`${c.table.name}.${c.column}`, c.warning?.match(/ in (.*), because/)?.[1] ?? null]));
   assert.deepEqual(warnings, {
     // customers did not change, and staff.customer is not in the report, so neither is named.
-    'orders.customer': 'public.refunds.visitor and public.visits.who', 'orders.region': null,
-    'refunds.visitor': 'public.orders.customer and public.visits.who', 'visits.page': null,
-    'visits.who': 'public.orders.customer and public.refunds.visitor',
-    'staff.boss': 'public.staff.id', 'staff.id': 'public.staff.boss',
+    'orders.customer': 'refunds.visitor and visits.who', 'orders.region': null,
+    'refunds.visitor': 'orders.customer and visits.who', 'visits.page': null,
+    'visits.who': 'orders.customer and refunds.visitor',
+    'staff.boss': 'staff.id', 'staff.id': 'staff.boss',
   });
 });
 
@@ -426,4 +426,16 @@ test('300 random results: changing what is hidden changes nothing in the output'
     });
     assert.equal(a, b, `seed ${seed}`);
   });
+});
+
+test('columns that seem to hold secrets or personal data are named when ticked', () => {
+  for (const name of ['password', 'password_hash', 'encryptedPassword', 'session_key', 'sessionKey', 'api_token', 'apiKey', 'reset_secret', 'otp']) assert.equal(seemsToHold(name), 'secret', name);
+  for (const name of ['email', 'customer_email', 'phone', 'firstName', 'last_name', 'birth_date', 'ip']) assert.equal(seemsToHold(name), 'personal', name);
+  for (const name of ['id', 'status', 'name', 'total_cents', 'created_at', 'description', 'shipping', 'zip', 'passenger_count', 'compass', 'key']) assert.equal(seemsToHold(name), null, name);
+  const people = { schema: 'public', name: 'people' };
+  const draft = prepareSave({ format: 1, database: 'postgres', from: 1, to: 2, checked: [{ table: people, rowsBefore: 0, rowsAfter: 1 }], notChecked: [], views: [], links: [], findings: [], notes: [],
+    changes: [{ table: people, kind: 'added', key: { id: '1' }, before: null, after: { id: '1', email: 'a@b.c', password: 'x' } }] });
+  const tick = (...names: string[]) => draft.preview(names.map((column) => ({ table: people, column }))).warning;
+  assert.equal(tick('id'), null);
+  assert.match(tick('email', 'password')!, /people\.password may hold a password, a key[^]*people\.email may hold personal data\./);
 });

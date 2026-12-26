@@ -39,7 +39,7 @@ Note: Something to know.
 
 test('the first line when nothing changed or nothing was checked', () => {
   const first = (r: Result): string => plain(r).split('\n')[0]!;
-  assert.equal(first({ ...shopResult, changes: [], findings: [] }), 'No changes in the 4 tables checked. 1 not checked.');
+  assert.equal(first({ ...shopResult, changes: [], findings: [] }), 'No rows changed in the 4 tables checked. 1 not checked.');
   assert.equal(first({ ...shopResult, changes: [], findings: [], checked: [] }), 'Nothing could be checked. Reason: rows may be hidden from this user by row-level security.');
   assert.equal(first(only([], { checked: [], notChecked: ['locked', 'too large'].map((reason, i) => ({ table: t(`t${i}`), code: 'locked', reason })) })), 'Nothing could be checked. The reasons are below.');
   assert.equal(first(only([], { checked: [] })), 'This database has no tables to check.');

@@ -47,7 +47,7 @@ function headline({ changes, checked, notChecked }: Result, tables: number): str
     const reasons = new Set(notChecked.map((n) => n.reason));
     return reasons.size === 0 ? 'This database has no tables to check.' : `Nothing could be checked. ${reasons.size === 1 ? `Reason: ${safe(notChecked[0]!.reason)}.` : 'The reasons are below.'}`;
   }
-  if (changes.length === 0) return `No changes in the ${count(checked.length, 'table')} checked.${gap}`;
+  if (changes.length === 0) return `No rows changed in the ${count(checked.length, 'table')} checked.${gap}`;
   return `${count(changes.length, 'row')} changed in ${count(tables, 'table')}.${gap}`;
 }
 

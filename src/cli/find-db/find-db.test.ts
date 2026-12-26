@@ -73,9 +73,24 @@ test('nothing found: the demo is mentioned and the typed address stays hidden', 
   assert.equal(nameOf(database), 'typed');
   assert.deepEqual(asked, [true]);
   assert.match(screen, /npx rowripple demo[^]*Using typed on localhost:5433, user dev\.\n$/);
-  assert.ok(screen.includes(`RowRipple looked in ${folder}. If that is not the app's folder, go there and try again.`), screen);
+  assert.ok(screen.includes(`No complete database address found in ${folder}. If that is not the app's folder, go there and try again.`), screen);
   assert.equal((await run(folder, [''])).database, null);
   assert.equal((await run(folder, [url('typed', 'db.example.com')])).database, null);
+});
+
+test('--yes takes the only database, and never one in doubt', async (t) => {
+  const one = folderWith(t, { '.env': `DATABASE_URL=${url('shop')}` });
+  for (const answers of [null, []]) {
+    const { database, screen, asked } = await run(one, answers, { yes: true });
+    assert.deepEqual([nameOf(database), asked], ['shop', []]);
+    assert.equal(screen, 'Using shop on localhost:5433, user dev (found in .env).\n');
+  }
+  assert.match((await run(one, null, { isRun: true })).screen, /To read the one it found, add --yes\. To name another: npx rowripple run --db \S+ -- npm test/);
+  for (const files of [{ '.env': `DATABASE_URL=${url('a')}`, 'apps/x/.env': `DATABASE_URL=${url('b')}` }, { '.env': `TEST_DATABASE_URL=${url('x')}` }]) {
+    const { database, screen } = await run(folderWith(t, files), null, { yes: true });
+    assert.equal(database, null);
+    assert.doesNotMatch(screen, /add --yes/);
+  }
 });
 
 test('--db skips the search and the question', async (t) => {

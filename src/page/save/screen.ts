@@ -35,9 +35,9 @@ export function saveScreen({ id, previewId, columns, ticks, report, warning, cop
 <body><form method="post" action="save"><input type="hidden" name="screen" value="${id}">
 <header><p><a href="./">Back to the live page</a></p><h1>Save a report</h1>
 <p><strong>Every value is hidden until you tick its column.</strong> Tick only what your reader needs to see.</p>${remark === null ? '' : `<p>${text(remark)}</p>`}</header>
-<div class="sides"><fieldset><legend>Show the values of these columns</legend>
+<div class="sides"><fieldset><legend>${columns.length === 0 ? 'No rows changed, so there are no values to show' : 'Show the values of these columns'}</legend>
 ${groups.map(({ name, own, isFound, place }, i) => `<details${place < 0 ? '' : ` data-place="t${place + 1}"`}${isFound || i === 0 || columns.length <= MANY_COLUMNS || own.some((c) => ticks.has(c.i)) ? ' open' : ''}><summary><span class="name">${text(name.replace(/^public\./, ''))}</span> <span class="dim">${count(own.length, 'column')}${isFound ? ', look here' : ''}</span></summary><div class="columns">${
-    own.map((c) => `<label><input type="checkbox" name="column" value="${c.i}"${ticks.has(c.i) ? ' checked' : ''}><span><span class="name">${text(c.column)}</span>${c.warning === null ? '' : ' <span class="dim">linked</span>'}</span></label>`).join('')}</div></details>`).join('\n')}
+    own.map((c) => `<label><input type="checkbox" name="column" value="${c.i}"${ticks.has(c.i) ? ' checked' : ''}><span><span class="name">${text(c.column)}</span>${c.warning === null ? '' : ' <span class="dim">linked</span>'}${c.holds === null ? '' : ` <span class="mark">${c.holds === 'secret' ? 'secret?' : 'personal?'}</span>`}</span></label>`).join('')}</div></details>`).join('\n')}
 ${columns.some((c) => c.warning !== null) ? '<p class="dim">"Linked" columns hold the same values as columns of other tables. If you tick one, a warning names them.</p>' : ''}
 <button class="update">Update the preview</button></fieldset>
 <section id="result" aria-label="Preview"><input type="hidden" name="preview" value="${previewId}">
@@ -47,10 +47,10 @@ ${warning === null ? '' : `<p class="box warn">${text(warning)}</p>`}
 <iframe src="preview-${previewId}" title="The report as it will be saved" sandbox></iframe>
 <p>This file shows table and column names, which rows changed, and every value in the columns you tick, so read the preview before you send it.</p>
 <p><button class="main" formaction="file">Save this file</button></p>
-<details class="copy"><summary>Copy as text for a pull request</summary><div>
+<details class="copy"><summary>Copy for GitHub</summary><div>
 <p>A shorter version for a GitHub pull request or issue. It shows the same columns as the file. This is exactly the text that will be copied:</p>
 <iframe src="preview-copy-${previewId}" title="The text for a pull request" sandbox></iframe>
-<p><button type="button" class="copy-button" hidden>Copy as text for a pull request</button> <span class="copied" role="status"></span></p>
+<p><button type="button" class="copy-button" hidden>Copy for GitHub</button> <span class="copied" role="status"></span></p>
 <details class="raw"><summary>Copy it by hand</summary><textarea readonly rows="8" aria-label="The text for a pull request">${escaped(copy)}</textarea></details>
 </div></details></section></div>
 </form><script>${SAVE_SCRIPT}</script></body></html>
@@ -130,7 +130,7 @@ a{color:inherit;text-decoration-color:var(--edge);text-underline-offset:.2em}
 .sides{display:grid;grid-template-columns:minmax(16rem,24rem) minmax(0,1fr);gap:2rem;margin-top:1.25rem;align-items:start}
 fieldset{min-width:0;margin:0;padding:0;border:0}legend{padding:0;font-weight:600;font-size:1.1rem}
 fieldset details{margin-top:.6rem;border:1px solid var(--line);border-radius:8px;background:var(--panel)}summary{padding:.5rem .9rem;cursor:pointer}summary .name{font-weight:600}
-.columns{padding:0 .9rem .6rem}label{display:flex;gap:.6rem;align-items:center;min-height:2rem;cursor:pointer}input[type=checkbox]{flex:none;width:1.15rem;height:1.15rem;margin:0;accent-color:var(--focus)}
+.mark{color:var(--mod);font-size:.85rem}.columns{padding:0 .9rem .6rem}label{display:flex;gap:.6rem;align-items:center;min-height:2rem;cursor:pointer}input[type=checkbox]{flex:none;width:1.15rem;height:1.15rem;margin:0;accent-color:var(--focus)}
 .box{padding:.6rem .9rem;border-radius:8px;border:1px solid var(--mod);background:var(--modbg)}
 #result{position:sticky;top:1rem}iframe{display:block;width:100%;height:calc(100vh - 27rem);min-height:20rem;border:1px solid var(--edge);border-radius:8px;background:var(--bg)}
 .copy{margin-top:1.25rem;border:1px solid var(--line);border-radius:8px;background:var(--panel)}.copy>div{padding:0 .9rem .9rem}.copy iframe{height:24rem;min-height:0}.copy[inert]{opacity:.6}

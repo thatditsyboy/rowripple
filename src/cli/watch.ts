@@ -23,8 +23,9 @@ export async function watch(database: Database, patientWith: readonly string[] =
     process.stdout.write(`Getting ready. Don't click in your app yet.\nIf no browser opens, open this address yourself: ${page.address}\n`);
     forgetFile = openBrowser(page.address);
     if (await Promise.race([session.ready, stopped]) === 'stopped') return;
-    process.stdout.write('Ready. Click something in your app. Before each new click, press "Start next action" on the page.\nPress Ctrl+C here to stop.\n');
+    process.stdout.write('Ready. Click something in your app. Before each new click, press "Start next action" on the page.\nTo stop, save your report first, then press Ctrl+C here.\n');
     await stopped;
+    process.stdout.write('Stopped. The page no longer works.\n');
   } finally {
     forgetFile();
     session.ready.catch(() => {}); // stopping makes an unfinished first reading fail

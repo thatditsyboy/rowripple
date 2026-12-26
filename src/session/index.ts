@@ -52,6 +52,8 @@ export interface SessionState {
   readonly previous: Action | null;
   /** Why the finished action has no result to show in `previous`, as one plain sentence. */
   readonly previousError?: string | null;
+  /** Something was saved while getting ready, perhaps by a click that came too early. It is not shown. */
+  readonly isEarly?: boolean;
   readonly muted: readonly TableRef[];
   /** Why the last reading failed or gave no result, as one plain sentence. */
   readonly error: string | null;
@@ -91,6 +93,8 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   // Activity that no reading has covered yet, on a clock that never jumps.
   let firstMove: number | null = null;
   let lastMove = 0;
+  /** False once a look found nothing new. Looks can be a second apart, so time alone doesn't tell. */
+  let isMoving = false;
   let restUntil = 0;
   let took = 0;
   let slowReadings = 0;
@@ -150,7 +154,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
     // A table without a starting point can't be compared in this action. Trying it every time would make each
     // reading slow, but the user may ask whether it can be read by now.
     const pastLimit = starting.notChecked.filter(isPastLimit);
-    const now = await read(false, asked ? [] : pastLimit);
+    const now = await read(false, asked ? [] : starting.notChecked.filter((n) => isPastLimit(n) || isForbidden(n)));
     if (asked) for (const { table } of now.tables) if (pastLimit.some((n) => tableId(n.table) === tableId(table))) readable.add(tableId(table));
     const action = add(now, asked);
     if (action?.newsAt !== now.at) rest(REST);
@@ -185,12 +189,13 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
       await followSignal(() => reader.openSignal!(), {
         // A reading can find no room although the signal never failed. Then what it was for is still to be read.
         looked: () => {
+          isMoving = false;
           if (state.watching === 'signal') return;
           lastMove = performance.now();
           firstMove ??= lastMove;
           set({ watching: 'signal' });
         },
-        moved: () => { lastMove = performance.now(); firstMove ??= lastMove; },
+        moved: () => { isMoving = true; lastMove = performance.now(); firstMove ??= lastMove; },
         lost: () => { wasAway = true; if (state.watching !== 'lost') set({ watching: 'lost' }); },
         crowded: () => { wasAway = true; if (state.watching !== 'crowded') set({ watching: 'crowded' }); },
         found: () => set({ watching: 'signal' }),
@@ -202,16 +207,17 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
     // Two tries are enough before the first click. "Start next action" tries again.
     const second = await quietHalf(first.end, first.end === opening ? [] : first.end.notChecked.filter(isPastLimit));
     for (const table of first.changed) if (second.changed.has(table)) restless.add(table);
+    const isEarly = [...first.changed, ...second.changed].some((table) => !restless.has(table));
     background = new Set(restless);
     begin(second.end);
-    set({ phase: 'ready' });
+    set({ phase: 'ready', isEarly });
   };
 
   const isDue = (): boolean => {
     const now = performance.now();
     if (now < restUntil) return false;
     if (state.watching === 'timer') return now >= restUntil + timing.timer;
-    return state.watching === 'signal' && firstMove !== null && (now - lastMove >= timing.quiet || now - firstMove >= timing.patience);
+    return state.watching === 'signal' && firstMove !== null && ((!isMoving && now - lastMove >= timing.quiet) || now - firstMove >= timing.patience);
   };
   const keepReading = async (): Promise<void> => {
     for (;;) {
@@ -251,7 +257,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
       const closing = await read(true).catch(sayWhy('The new action did not start. Press "Start next action" again when there is room.'));
       const previous = add(closing, true);
       // From here on, an error of the closing result is about the finished action, not about the new one.
-      set({ previous, previousError: previous === null ? state.error : null, error: null });
+      set({ previous, previousError: previous === null ? state.error : null, error: null, isEarly: false });
       // Judged again for each action, so that a table which got here by accident can't stay hidden.
       background = new Set([...restless].filter((table) => log.keptChanging(table)));
       begin(closing);
@@ -280,6 +286,8 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   };
 }
 
+/** Each try would also leave an error in the server's log. */
+const isForbidden = ({ code }: NotChecked): boolean => code === 'hidden-rows' || code === 'no-permission';
 const isPastLimit = ({ code }: NotChecked): boolean => code === 'too-large' || code === 'too-slow';
 
 /** Tables we left out ourselves keep the reason that made us do it. Those that the user muted are the user's choice. */
