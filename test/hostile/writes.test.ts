@@ -44,7 +44,7 @@ test('Postgres: watching a database full of traps sets off none and writes nothi
         await w.press('next');
         assert.ok(w.session.state().start!.tables >= 3, 'too little was read to prove anything');
       });
-      const ended = await rowripple(['run', '--db', `postgres://${target.user}:${encodeURIComponent(target.password()!)}@127.0.0.1:${target.port}/${target.database}`, '--', process.execPath, '--version']);
+      const ended = await rowripple(['run', '--db', `postgres://${encodeURIComponent(target.user)}:${encodeURIComponent(target.password()!)}@127.0.0.1:${target.port}/${target.database}`, '--', process.execPath, '--version']);
       assert.equal(ended.code, 0, ended.err);
     }
     assert.deepEqual(await db.query('SELECT last_value::text AS n, is_called FROM tripped'), settled, 'code of the app was run');

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
+import { NO_CTRL_C, OWN_CONSOLE, pressCtrlC } from '../../test/ctrl-c.ts';
+import { endsWith, folderFor } from '../../test/leftovers.ts';
 import { compare } from '../core/compare.ts';
 import { createShop } from '../demo/index.ts';
 import { sqlite } from '../readers/sqlite/driver.ts';
@@ -11,10 +11,8 @@ import { openSqlite } from '../readers/sqlite/index.ts';
 
 test('one command, one order, and RowRipple shows the double email', { timeout: 40_000 }, async (t) => {
   // Its own temporary folder, so that anything left behind shows.
-  const temp = mkdtempSync(path.join(os.tmpdir(), 'demo-test-'));
-  t.after(() => rmSync(temp, { recursive: true }));
-  const child = spawn(process.execPath, ['--input-type=module', '-e', 'await (await import(process.argv[1])).demo()', path.join(import.meta.dirname, 'demo.ts')], { env: { ...process.env, TMPDIR: temp, TEMP: temp } });
-  t.after(() => child.kill('SIGKILL'));
+  const temp = folderFor(t);
+  const child = endsWith(t, spawn(process.execPath, ['--input-type=module', '-e', 'await (await import(process.argv[1])).demo()', import.meta.resolve('./demo.ts')], { ...OWN_CONSOLE, env: { ...process.env, TMPDIR: temp, TEMP: temp } }));
   let out = '';
   let errors = '';
   child.stdout.on('data', (part) => { out += part; });
@@ -33,11 +31,13 @@ test('one command, one order, and RowRipple shows the double email', { timeout: 
   await until('the result', async () => { page = await (await fetch(rowripple)).text(); return page.includes('5 rows changed in 4 tables'); });
   assert.match(page, /ada@example\.test[^]*ada@example\.test/);
 
-  const ended = new Promise((resolve) => { child.once('exit', resolve); });
-  child.kill('SIGINT');
-  assert.equal(await ended, 0);
-  assert.equal(errors, '');
-  assert.deepEqual(readdirSync(temp), []);
+  await t.test('Ctrl+C ends it and leaves nothing behind', { skip: NO_CTRL_C }, async () => {
+    const ended = new Promise((resolve) => { child.once('exit', resolve); });
+    pressCtrlC(child);
+    assert.equal(await ended, 0);
+    assert.equal(errors, '');
+    assert.deepEqual(readdirSync(temp), []);
+  });
 });
 
 test('the planted mistake is the only finding', async (t) => {

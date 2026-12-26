@@ -13,6 +13,8 @@ export const TIMING = {
   idleAfter: 60_000,
   idleLook: 1000,
   retry: 1000,
+  /** When the app needs all connections: look this seldom whether one is free again. */
+  crowdedRetry: 30_000,
   /** How long to watch before the user may click, in two halves, to learn which tables change by themselves. */
   quietWatch: 3000,
   /** Read once this long has passed without activity... */
@@ -34,8 +36,11 @@ const MOST_SLOW = 3;
 
 export interface SessionState {
   readonly phase: 'getting-ready' | 'ready';
-  /** What makes RowRipple read by itself. `off`: only "Check now" does. `lost`: trying to get the signal back. */
-  readonly watching: 'signal' | 'timer' | 'lost' | 'off';
+  /**
+   * What makes RowRipple read by itself. `off`: only "Check now" does. `lost`: trying to get the signal back.
+   * `crowded`: it left the last free connection to the app, and looks now and then whether there are more.
+   */
+  readonly watching: 'signal' | 'timer' | 'lost' | 'crowded' | 'off';
   readonly reading: boolean;
   /** Of the starting point. Null until the first reading. */
   readonly start: { readonly at: number; readonly tables: number; readonly notChecked: readonly NotChecked[] } | null;
@@ -165,6 +170,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
       await followSignal(() => reader.openSignal!(), {
         moved: () => { lastMove = performance.now(); firstMove ??= lastMove; },
         lost: () => { if (state.watching !== 'lost') set({ watching: 'lost' }); },
+        crowded: () => { if (state.watching !== 'crowded') set({ watching: 'crowded' }); },
         found: () => set({ watching: 'signal' }),
       }, timing, sleep, stop.signal);
     }

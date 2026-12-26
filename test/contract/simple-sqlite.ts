@@ -9,9 +9,11 @@ export interface SqliteFaults {
   /** Each table shows a different moment. */
   separateMoments?: boolean;
   staysOpen?: boolean;
-  /** Lets SQLite write numbers as text, which keeps only 15 digits. */
-  castsToText?: boolean;
-  /** Shows text as Node returns it, cut at a zero character. */
+  /** Writes numbers with 15 digits, as older versions of SQLite do by themselves. */
+  shortensNumbers?: boolean;
+  /** Cuts text at a zero character, as older versions of Node do by themselves. */
+  cutsText?: boolean;
+  /** Shows bytes that are not text as Node returns them: replaced by a sign. */
   trustsText?: boolean;
   /** Turns binary data into text, which merges bytes that are not text. */
   decodesBinary?: boolean;
@@ -74,6 +76,7 @@ export async function openSimpleSqlite(database: Database, faults: SqliteFaults 
   const exact = (v: unknown, bytes: unknown, type: string): Value => {
     const shown = text(v);
     if (typeof v !== 'string') return shown;
+    if (faults.cutsText) return v.split('\0')[0]!;
     if (!faults.trustsText && Buffer.from(v).toString('hex').toUpperCase() !== bytes) return `${shown} (bytes ${String(bytes)})`;
     return !faults.mixesTypes && confusing(v, type) ? `'${v}'` : v;
   };
@@ -84,7 +87,7 @@ export async function openSimpleSqlite(database: Database, faults: SqliteFaults 
     const strict = db.prepare('SELECT strict FROM pragma_table_list WHERE schema = \'main\' AND name = ?').get(table.name)!['strict'] === 1;
     const types = info.map((c) => (strict && c['type'] === 'ANY' ? '' : String(c['type'])));
     const key = info.filter((c) => c['pk'] !== 0).sort((a, b) => Number(a['pk']) - Number(b['pk'])).map((c) => c['name'] as string);
-    const list = columns.map((c) => (faults.castsToText ? `CAST(${id(c)} AS text)` : id(c)));
+    const list = columns.map((c) => (faults.shortensNumbers ? `CASE typeof(${id(c)}) WHEN 'real' THEN CAST(printf('%.15g', ${id(c)}) AS real) ELSE ${id(c)} END` : id(c)));
     const query = db.prepare(`SELECT ${[...list, ...columns.map((c) => `hex(${id(c)})`)].join(', ')} FROM ${id(table.name)}`);
     query.setReadBigInts(true);
     query.setReturnArrays(true);

@@ -40,7 +40,7 @@ test('a signal that comes back counts as activity, because nobody looked in betw
     return { look: async () => { if (isFirst && ++looks > 1) throw new Error('lost'); return 'same'; }, close: async () => {} };
   };
   const pause = async (ms: number): Promise<void> => { await sleep(ms); stop.signal.throwIfAborted(); };
-  await followSignal(open, { moved: () => heard.push('moved'), lost: () => heard.push('lost'), found: () => heard.push('found') }, { ...TIMING, look: 5, retry: 5 }, pause, stop.signal);
+  await followSignal(open, { moved: () => heard.push('moved'), lost: () => heard.push('lost'), crowded: () => heard.push('crowded'), found: () => heard.push('found') }, { ...TIMING, look: 5, retry: 5 }, pause, stop.signal);
   for (let i = 0; i < 200 && !heard.includes('found'); i++) await sleep(5);
   stop.abort();
   assert.deepEqual(heard, ['lost', 'found', 'moved']);

@@ -136,15 +136,16 @@ test('a time that is not from this action has to be equal, or computed from one 
   assert.equal(pair('2027-01-08 09:00:00+00', '2027-01-08 09:05:00+00'), 0, 'two appointments');
   assert.equal(pair('2027-01-08 09:00:01+00', '2027-01-08 09:00:03+00'), 0, 'two moments that have nothing to do with the action');
   // Two appointments that are as far apart as the clicks that made them.
-  assert.equal(during([made(1, '10:01', { due: '2027-01-08 09:00:00+00' }), made(2, '11:03', { due: '2027-01-08 09:01:00+00' })]).length, 0);
+  assert.equal(during([made(1, '10:01', { due: '2027-01-08 09:00:00+00' }), made(2, '11:01', { due: '2027-01-08 09:01:00+00' })]).length, 0);
 });
 
 test('rows that come like clockwork are a job, not a double', () => {
   const rows = (...at: string[]): Row[] => at.map((a, i) => made(i, a));
-  assert.deepEqual(during(rows('10:01', '11:01.4')), [], 'a minute apart');
+  assert.deepEqual(during(rows('10:01', '11:01.2')), [[0, 1]], 'saved again after a time-out of a minute');
+  assert.deepEqual(during(rows('10:01', '10:31')), [[0, 1]], 'half a minute');
+  assert.deepEqual(during(rows('10:01', '10:31', '11:01.4')), [], 'every half minute');
   assert.deepEqual(during(rows('10:01', '15:00.6', '20:01')), [], 'every five minutes');
   assert.deepEqual(during(rows('10:01', '10:11', '10:21.3')), [], 'every ten seconds');
-  assert.deepEqual(during(rows('10:01', '10:11')), [[0, 1]], 'two can not show a rhythm');
   assert.deepEqual(during(rows('10:01', '10:02', '10:03')), [[0, 1, 2]], 'quick retries');
   assert.deepEqual(during(rows('10:01', '10:13', '10:58')), [[0, 1, 2]], 'no rhythm');
 });

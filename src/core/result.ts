@@ -185,14 +185,19 @@ export interface ReadOptions {
  */
 export interface Reader {
   read(options?: ReadOptions): Promise<Reading>;
-  /** Not every database has one. Without it, a session reads on request or on a timer. */
+  /** Not every database has one. Without it, a session reads on request or on a timer. Can fail with `NoRoom`. */
   openSignal?(): Promise<ActivitySignal>;
   close(): Promise<void>;
 }
 
+/** The database has no connection to spare. Staying connected could make the app's next one fail. */
+export class NoRoom extends Error {}
+
 /** Tells only WHEN to read. What changed always comes from two full readings. */
 export interface ActivitySignal {
-  /** Differs from the look before if anything may have been committed. Fails if the connection is lost. */
+  /** Milliseconds to leave between two looks at least, if a look is not free for the app. */
+  readonly pace?: number;
+  /** Differs from the look before if anything may have been committed. Fails if the connection is lost, or with `NoRoom`. */
   look(): Promise<string>;
   close(): Promise<void>;
 }

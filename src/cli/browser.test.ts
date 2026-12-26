@@ -44,6 +44,17 @@ test('without a terminal nothing is opened or written', { skip }, async () => {
   try { assert.deepEqual([r.files.includes('noted'), r.left], [false, []]); } finally { r.clean(); }
 });
 
+test('where the system forbids to open anything, the program goes on and leaves nothing behind', { skip: process.platform !== 'darwin' && 'needs the sandbox of macOS' }, async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'browser-test-'));
+  const script = "process.stdout.isTTY = true; const { openBrowser } = await import(process.argv[1]); openBrowser('http://127.0.0.1:1/x/'); console.log('goes on');";
+  try {
+    const out = await new Promise((resolve) => {
+      execFile('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)(deny process-exec (literal "/usr/bin/open"))', process.execPath, '--input-type=module', '-e', script, path.join(import.meta.dirname, 'browser.ts')], { env: { PATH: '/usr/bin', TMPDIR: temp } }, (_e, text) => resolve(text));
+    });
+    assert.deepEqual([out, readdirSync(temp)], ['goes on\n', []]);
+  } finally { rmSync(temp, { recursive: true }); }
+});
+
 test('without a usable temporary folder the program goes on: the address is on the screen anyway', { skip }, async () => {
   const script = "process.stdout.isTTY = true; const { openBrowser } = await import(process.argv[1]); openBrowser('http://127.0.0.1:1/x/')(); console.log('goes on');";
   const out = await new Promise((resolve) => {

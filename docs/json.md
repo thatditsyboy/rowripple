@@ -4,7 +4,7 @@
 
 **The JSON holds real values from your database.**
 
-**No file means no result.** Before it does anything else, RowRipple deletes an older result with that name. It writes the new one only at the end, so there is no file if the command wasn't found (exit code 127) or couldn't start (126), if RowRipple itself failed (70), or if RowRipple was stopped before the end. Look for the file, not at the exit code: your command can end with the same codes.
+**No file means no result.** Before it does anything else, RowRipple deletes an older result with that name. So keep a copy if you want to compare it with the next one. It writes the new one only at the end, so there is no file if the command wasn't found (exit code 127) or couldn't start (126), if RowRipple itself failed (70), or if RowRipple was stopped before the end. Look for the file, not at the exit code: your command can end with the same codes.
 
 A file with that name that isn't a RowRipple result stays until a new result replaces it.
 

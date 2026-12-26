@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import net from 'node:net';
+import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import pg from 'pg';
 import { compare } from '../../core/compare.ts';
-import { problems, tableName, type Change, type PostgresDatabase, type Reading, type Result } from '../../core/result.ts';
+import { NoRoom, problems, tableName, type Change, type PostgresDatabase, type Reading, type Result } from '../../core/result.ts';
 import { connect, inReading } from './connection.ts';
 import { RowGuard } from './guard.ts';
 import { LIMITS, openPostgres } from './index.ts';
@@ -27,8 +28,8 @@ function described(more: Partial<PostgresDatabase> = {}): PostgresDatabase {
 }
 
 /** Every test gets its own new database, dropped at the end. */
-function withDatabase(title: string, setup: string, run: (db: Database) => Promise<void>): void {
-  test(title, { skip }, async () => {
+function withDatabase(title: string, setup: string, run: (db: Database, t: TestContext) => Promise<void>): void {
+  test(title, { skip }, async (t) => {
     const name = `rowripple_${process.pid}_${Math.random().toString(36).slice(2, 10)}`;
     const admin = new pg.Client(SERVER);
     await admin.connect();
@@ -39,7 +40,7 @@ function withDatabase(title: string, setup: string, run: (db: Database) => Promi
     try {
       await sql.connect();
       await sql.query(setup);
-      await run({ target: described({ database: name }), name, sql, as: (user) => described({ database: name, user, password: () => 'pw' }) });
+      await run({ target: described({ database: name }), name, sql, as: (user) => described({ database: name, user, password: () => 'pw' }) }, t);
     } finally {
       await sql.end();
       await admin.query(`DROP DATABASE ${name} WITH (FORCE)`);
@@ -377,6 +378,110 @@ withDatabase('behind a connection pooler, the app finds its connection as it was
   });
 });
 
+/** Runs `run` for a new user who may have only `limit` connections, and counts how many RowRipple has at once. */
+async function withLimit(db: Database, limit: number, run: (t: { target: PostgresDatabase; app(): Promise<pg.Client>; most(): Promise<number> }) => Promise<void>): Promise<void> {
+  const user = `${db.name}_few`;
+  await db.sql.query(`CREATE ROLE ${user} LOGIN PASSWORD 'pw' CONNECTION LIMIT ${limit}; GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA public TO ${user}`);
+  const target = db.as(user);
+  const apps: pg.Client[] = [];
+  const most = async (): Promise<number> => (await db.sql.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE usename = $1 AND application_name = 'rowripple'", [user])).rows[0].n;
+  try {
+    await run({ target, most, async app() {
+      const app = new pg.Client({ host: target.hosts[0]!, port: target.port, user, database: db.name, password: 'pw' });
+      app.on('error', () => {});
+      await app.connect();
+      apps.push(app);
+      return app;
+    } });
+  } finally {
+    for (const app of apps) await app.end().catch(() => {});
+    await db.sql.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${user}'`);
+    await sleep(100);
+    await db.sql.query(`DROP OWNED BY ${user}; DROP ROLE ${user}`);
+  }
+}
+const SOME = 'CREATE TABLE t(id int PRIMARY KEY); INSERT INTO t SELECT generate_series(1, 30000)';
+
+withDatabase('it never has two connections, so an app near its limit can still connect', SOME, async (db) => {
+  await withLimit(db, 4, async ({ target, app, most }) => {
+    await app();
+    const reader = await openPostgres(target);
+    const signal = await reader.openSignal();
+    let stop = false;
+    let highest = 0;
+    const count = (async () => { while (!stop) highest = Math.max(highest, await most()); })();
+    const looks = (async () => { while (!stop) { await signal.look(); await sleep(5); } })();
+    for (let i = 0; i < 15; i++) {
+      assert.equal((await reader.read()).tables[0]!.rows.length, 30000 + i);
+      const second = await app(); // fails if the limit is reached
+      await second.query('INSERT INTO t VALUES ($1)', [40000 + i]);
+      await second.end();
+    }
+    stop = true;
+    await Promise.all([count, looks]);
+    assert.equal(highest, 1);
+    await reader.close();
+  });
+});
+
+withDatabase('it leaves the last connection to the app, and still reads when asked', SOME, async (db) => {
+  await withLimit(db, 2, async ({ target, app, most }) => {
+    const reader = await openPostgres(target);
+    const signal = await reader.openSignal(); // one of two: there is room
+    await signal.look();
+    await app();
+    const left = async (): Promise<void> => { for (;;) { await signal.look(); await sleep(50); } };
+    await assert.rejects(left(), NoRoom);
+    await signal.close();
+    await sleep(100);
+    assert.equal(await most(), 0);
+    await assert.rejects(reader.openSignal(), NoRoom);
+    assert.equal((await reader.read()).tables[0]!.rows.length, 30000);
+    await reader.close();
+  });
+  await db.sql.query(`DROP ROLE IF EXISTS ${db.name}_few`);
+  await withLimit(db, 1, async ({ target }) => {
+    const reader = await openPostgres(target);
+    await assert.rejects(reader.openSignal(), NoRoom);
+    assert.equal((await reader.read()).tables[0]!.rows.length, 30000);
+    await reader.close();
+  });
+  await withLimit(db, 0, async ({ target }) => { await assert.rejects(openPostgres(target), /accepts no more connections for user ".*_few" now: a limit of the server, the database or this user is reached/); });
+});
+
+withDatabase('a limit of the database counts too', SOME, async (db) => {
+  await withLimit(db, -1, async ({ target }) => {
+    const reader = await openPostgres(target);
+    await (await reader.openSignal()).close();
+    await db.sql.query(`ALTER DATABASE ${db.name} CONNECTION LIMIT 2`); // the test has one
+    await assert.rejects(reader.openSignal(), NoRoom);
+    await reader.close();
+  });
+});
+
+withDatabase('behind a pooler it says so, and stays connected only for each look', SOME, async (db) => {
+  assert.deepEqual((await read(db.target)).notes, []);
+  await withPooler(db, async (port) => {
+    const reader = await openPostgres({ ...db.target, hosts: ['127.0.0.1'], port });
+    const signal = await reader.openSignal();
+    assert.ok(signal.pace! >= 1000);
+    assert.match((await reader.read()).notes.join(), /belongs to a connection pooler/);
+    await signal.look();
+    await signal.close();
+    await reader.close();
+  });
+});
+
+test('a pooler that lets us in and then gives no connection is explained in time', async () => {
+  const pooler = net.createServer((socket) => { socket.on('error', () => {}).once('data', () => socket.write(Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73]))); }).listen(0, '127.0.0.1');
+  await once(pooler, 'listening');
+  try {
+    const began = performance.now();
+    await assert.rejects(openPostgres(described({ hosts: ['127.0.0.1'], port: (pooler.address() as net.AddressInfo).port })), /gave no answer in time\. If this is the address of a connection pooler/);
+    assert.ok(performance.now() - began < 10_000);
+  } finally { pooler.close(); }
+});
+
 const ORDERS = "CREATE TABLE orders(id int PRIMARY KEY, a text, b text); INSERT INTO orders VALUES (1, 'x', 'y'), (2, 'p', 'q')";
 const MOVES: [string, string, string][] = [
   ['a table swapped by renaming', ORDERS, 'BEGIN; CREATE TABLE next(LIKE orders INCLUDING ALL); INSERT INTO next SELECT * FROM orders; ALTER TABLE orders RENAME TO old; ALTER TABLE next RENAME TO orders; COMMIT'],
@@ -472,11 +577,16 @@ withDatabase("a table that somebody put among Postgres's own is read too", 'CREA
   assert.equal(r.changes.length, 2);
 });
 
-withDatabase('money, names of tables and short time limits of the app', "CREATE TABLE t(id int PRIMARY KEY, m money, r regclass); INSERT INTO t VALUES (1, 12.34, 'public.t')", async (db) => {
-  const { rows: [other] } = await db.sql.query("SELECT collname AS name FROM pg_collation WHERE collname ILIKE 'de_DE%utf%' LIMIT 1");
-  const set = ['quote_all_identifiers = on', ...(other ? [`lc_monetary = '${other.name}'`] : []), 'idle_in_transaction_session_timeout = 100',
+withDatabase('money, names of tables and short time limits of the app', "CREATE TABLE t(id int PRIMARY KEY, m money, r regclass); INSERT INTO t VALUES (1, 12.34, 'public.t')", async (db, t) => {
+  const formats = ['de_DE.UTF-8', 'de_DE.utf8', 'German_Germany.1252', 'de-DE', 'ja_JP.UTF-8', 'en_GB.UTF-8'];
+  let hasOther = false;
+  for (const name of formats) if (!hasOther) hasOther = await db.sql.query(`SET lc_monetary = '${name}'; SELECT 1 / (12.34::money::text <> '$12.34')::int`).then(() => true, () => false);
+  const { rows: [other] } = await db.sql.query('SHOW lc_monetary');
+  await t.test('with the money format of another country', { skip: !hasOther && 'this database server knows no other money format' }, async () => {
+    assert.deepEqual((await diff(db, `ALTER DATABASE ${db.name} SET lc_monetary = '${other.lc_monetary}'`)).changes, []);
+  });
+  const set = ['quote_all_identifiers = on', 'idle_in_transaction_session_timeout = 100',
     ...((await db.sql.query('SHOW server_version_num')).rows[0].server_version_num >= 170000 ? ['transaction_timeout = 100'] : [])];
-  assert.ok(other, 'this computer has no second money format to test with');
   assert.deepEqual((await diff(db, set.map((s) => `ALTER DATABASE ${db.name} SET ${s}`).join(';'))).changes, []);
   await justBefore('t', () => sleep(300), async () => { assert.deepEqual((await read(db.target)).tables[0]!.rows, [['1', '$12.34', 'public.t']]); });
 });

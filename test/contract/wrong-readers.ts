@@ -147,9 +147,9 @@ export const wrongPostgresAnswers: Wrong[] = [
 
 export const wrongSqlite: { does: string; faults: SqliteFaults; caughtBy: Record<string, RegExp> }[] = [
   { does: 'reads each table at a different moment', faults: { separateMoments: true }, caughtBy: { 'a reading shows one moment, while another program keeps writing': MOMENTS } },
-  { does: 'holds a transaction open', faults: { staysOpen: true }, caughtBy: { 'no transaction or lock is left open between readings': /left/ } },
-  { does: 'lets SQLite shorten numbers', faults: { castsToText: true }, caughtBy: { 'every kind of value: its smallest change is seen': /can't be seen/ } },
-  { does: 'cuts text at a zero character', faults: { trustsText: true }, caughtBy: { 'every kind of value: its smallest change is seen': /char\(0\).*can't be seen/ } },
+  { does: 'holds a transaction open', faults: { staysOpen: true }, caughtBy: { 'no transaction or lock is left open between readings': /left/, 'the file is let go after every reading, so the app can replace it': /still has the file open/ } },
+  { does: 'shortens numbers to 15 digits', faults: { shortensNumbers: true }, caughtBy: { 'every kind of value: its smallest change is seen': /from 0\.3 to .*can't be seen/ } },
+  { does: 'cuts text at a zero character', faults: { cutsText: true }, caughtBy: { 'every kind of value: its smallest change is seen': /char\(0\).*can't be seen/ } },
   { does: 'replaces bytes that are not text', faults: { trustsText: true }, caughtBy: { 'text that is not valid text: its smallest change is seen': /can't be seen/ } },
   { does: 'turns binary data into text', faults: { decodesBinary: true }, caughtBy: { 'every kind of value: its smallest change is seen': /can't be seen/ } },
   { does: 'leaves files beside the database', faults: { leavesFiles: true }, caughtBy: { 'nothing is written, and no file is left behind, while the app is stopped': /changed the files/ } },

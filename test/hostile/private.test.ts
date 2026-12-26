@@ -1,7 +1,8 @@
 // Private values must not be in anything that leaves this computer, in any form, unless their column was ticked.
 import assert from 'node:assert/strict';
+import type { Database } from '../../src/core/result.ts';
 import type { Db } from '../contract/harness.ts';
-import { freshPostgres, NO_SERVER, SERVER } from '../contract/postgres-db.ts';
+import { freshPostgres, NO_SERVER, SERVER, type PgDb } from '../contract/postgres-db.ts';
 import { freshSqlite } from '../contract/sqlite-db.ts';
 import { test } from '../time-limit.ts';
 import { decoded } from './markup.ts';
@@ -25,25 +26,26 @@ const forms = (v: string): string[] => [v, encodeURIComponent(v), Buffer.from(v)
 const shows = (text: string, v: string): boolean => { const all = `${text}\n${decoded(text)}`; return forms(v).some((f) => f.length > 3 && all.includes(f)); };
 
 for (const [label, fresh, skip] of [['Postgres', freshPostgres, !SERVER && NO_SERVER], ['SQLite', freshSqlite('WAL'), false]] as const) {
-  const saved = async (p: Person, use: (screen: Awaited<ReturnType<Parameters<Parameters<typeof watching>[1]>[0]['saveScreen']>>, db: Db) => Promise<void>): Promise<void> => {
+  const saved = async (p: Person, use: (screen: Awaited<ReturnType<Parameters<Parameters<typeof watching>[1]>[0]['saveScreen']>>, login: Database) => Promise<void>): Promise<void> => {
     const db: Db = await fresh();
     try {
       await db.run(setup(p));
-      await watching(db.database, async (w) => {
+      // Its own login, whose name and password are part of no other word.
+      const login = 'user' in db ? (await (db as PgDb).user('hidden_login', 'SUPERUSER')).database : db.database;
+      await watching(login, async (w) => {
         await db.run(action(p));
         await w.press('check');
-        await use(await w.saveScreen(), db);
+        await use(await w.saveScreen(), login);
       });
     } finally { await db.close(); }
   };
 
   test(`${label}: nothing private is in the file, the copy or the save screen, and one tick shows one column`, { skip }, async () => {
-    await saved(ANN, async (screen, db) => {
+    await saved(ANN, async (screen, database) => {
       const none = await screen.save([]);
       for (const text of [screen.html, none.screen, none.file, none.copy, none.copyFrame]) {
         for (const c of COLUMNS) assert.ok(!shows(text, ANN[c]), `${c} is shown although nothing was ticked`);
-        const { database } = db;
-        for (const name of database.kind === 'postgres' ? [database.database, database.password()!, String(database.port)] : [database.file]) assert.ok(!text.includes(name), 'the address of the database is in a file');
+        for (const name of database.kind === 'postgres' ? [database.database, database.user, database.password()!, `:${database.port}`] : [database.file]) assert.ok(!text.includes(name), 'the address of the database is in a file');
       }
       for (const { name: ticked, tick } of screen.columns) {
         const one = await screen.save([tick]);

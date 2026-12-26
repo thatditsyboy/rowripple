@@ -1,22 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import sqlite from 'node:sqlite';
 import { test } from 'node:test';
+import { NO_CTRL_C, OWN_CONSOLE, pressCtrlC } from '../../../test/ctrl-c.ts';
+import { endsWith, folderFor } from '../../../test/leftovers.ts';
 import { sentenceFor, whyNotStarted } from './errors.ts';
 import { DEMO_HELP, HELP, RUN_HELP } from './help.ts';
 import { IN_HELP, LIMITS, limitsText } from '../../core/limits.ts';
-import { nodeProblem } from './node.ts';
+import { downloadProblem, nodeProblem } from './node.ts';
 
 interface Ended { readonly code: number; readonly out: string; readonly err: string }
 /** The whole program, in a folder of its own and without a terminal. */
 function rowripple(args: string[], cwd = os.tmpdir()): Promise<Ended> {
   const start = 'process.exitCode = await (await import(process.argv[1])).program(process.argv.slice(2));';
   return new Promise((resolve) => {
-    execFile(process.execPath, ['--input-type=module', '-e', start, '--', path.join(import.meta.dirname, '../program.ts'), ...args], { cwd, env: { PATH: process.env['PATH'] }, timeout: 10_000 },
+    execFile(process.execPath, ['--input-type=module', '-e', start, '--', import.meta.resolve('../program.ts'), ...args], { cwd, env: { PATH: process.env['PATH'] }, timeout: 10_000 },
       (e, out, err) => resolve({ code: e ? Number(e.code) : 0, out, err }));
   });
 }
@@ -64,20 +66,21 @@ test('a mistake on the command line is explained, and never repeated', async () 
 });
 
 test('the live page opens an own SQLite file, and stops cleanly', async (t) => {
-  const folder = mkdtempSync(path.join(os.tmpdir(), 'messages-test-'));
-  t.after(() => rmSync(folder, { recursive: true }));
+  const folder = folderFor(t);
   const file = path.join(folder, 'app.db');
   const app = new sqlite.DatabaseSync(file);
   app.exec('CREATE TABLE a (id INTEGER PRIMARY KEY)');
   app.close();
-  const tool = spawn(process.execPath, [path.join(import.meta.dirname, '../main.ts'), '--db', './app.db'], { cwd: folder, stdio: ['ignore', 'pipe', 'inherit'] });
-  t.after(() => tool.kill('SIGKILL'));
+  const tool = endsWith(t, spawn(process.execPath, [path.join(import.meta.dirname, '../main.ts'), '--db', './app.db'], { ...OWN_CONSOLE, cwd: folder, stdio: ['pipe', 'pipe', 'pipe'] }));
   let out = '';
   for await (const part of tool.stdout) { out += part; if (/http:\/\/127\.0\.0\.1:\d+\//.test(out)) break; }
   assert.match(out, /http:\/\/127\.0\.0\.1:\d+\//);
-  tool.kill('SIGINT');
-  assert.deepEqual(await once(tool, 'exit'), [0, null]);
-  assert.deepEqual(readdirSync(folder), ['app.db']);
+  await t.test('Ctrl+C ends it and leaves nothing behind', { skip: NO_CTRL_C }, async () => {
+    const ended = once(tool, 'exit');
+    pressCtrlC(tool);
+    assert.deepEqual(await ended, [0, null]);
+    assert.deepEqual(readdirSync(folder), ['app.db']);
+  });
 });
 
 test('versions of Node that lack what we need', () => {
@@ -115,4 +118,13 @@ test('a command that does not start gets a reason and a next step', () => {
   assert.match(whyNotStarted('nope', 'ENOENT'), /was not found.*sh -c/);
   assert.match(whyNotStarted('x', undefined), /could not be started\. Check/);
   assert.doesNotMatch(whyNotStarted('a; rm b', 'ENOEXEC'), /-- sh a/, 'the advice is made to be copied');
+});
+
+test('a download that was cut off is explained, with the folder to delete', () => {
+  const missing = Object.assign(new Error("Cannot find module 'pg-pool'"), { code: 'MODULE_NOT_FOUND' });
+  assert.equal(downloadProblem(missing, '/home/ada/.npm/_npx/1f2e3d/node_modules/rowripple/dist/cli/main.js'),
+    'Part of RowRipple is missing, probably because its download was cut off. Delete this folder, then start it again: /home/ada/.npm/_npx/1f2e3d');
+  assert.match(downloadProblem(missing, 'C:\\npm\\_npx\\1f2e3d\\node_modules\\rowripple\\dist\\cli\\main.js')!, /: C:\\npm\\_npx\\1f2e3d$/);
+  assert.match(downloadProblem(missing, '/app/node_modules/rowripple/dist/cli/main.js')!, /Install it again\.$/);
+  assert.equal(downloadProblem(new Error('something else'), '/x'), null);
 });

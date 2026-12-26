@@ -148,7 +148,7 @@ test('SQLite files', (t) => {
   symlinkSync('prisma/dev.db', path.join(folder, 'link.db'));
   const linked = at('file:link.db');
   assert.ok('database' in linked);
-  assert.deepEqual(linked, { database: { kind: 'sqlite', file: path.join(folder, 'prisma/dev.db') }, label: 'SQLite file prisma/dev.db' });
+  assert.deepEqual(linked, { database: { kind: 'sqlite', file: path.join(folder, 'prisma/dev.db') }, label: `SQLite file ${path.join('prisma', 'dev.db')}` });
   // Elsewhere this is an odd but ordinary file name. On Windows it is another computer.
   if (process.platform !== 'win32') {
     writeFileSync(path.join(folder, '\\\\server\\x.db'), '');

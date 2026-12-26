@@ -1,11 +1,11 @@
 import { getHeapStatistics } from 'node:v8';
-import { tableId, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
+import { tableId, type ActivitySignal, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
 import { readCatalog, type Source } from './catalog.ts';
 import { codeOf, connect, connectToFirst, inReading, type LocalClient } from './connection.ts';
 import { Courtesy, GaveWay } from './courtesy.ts';
 import { Obstacle, ReadAgain } from './obstacle.ts';
 import { Clock, readRows, Room, sizeOnDisk, type Limits } from './rows.ts';
-import { watchSnapshot } from './signal.ts';
+import { lookOn, visits } from './signal.ts';
 
 /**
  * On a busy laptop, a million rows of ordinary width take 1 to 2 seconds, and more than 3 on an overloaded one.
@@ -13,42 +13,90 @@ import { watchSnapshot } from './signal.ts';
  */
 export const LIMITS: Limits = { memory: Math.min(500_000_000, getHeapStatistics().heap_size_limit / 4), table: 5000, reading: 10_000, locks: 2000 };
 const ATTEMPTS = 3;
+const POOLED = 'This address belongs to a connection pooler. If the pooler has few connections, the app may have to wait while RowRipple reads. Give RowRipple the address of Postgres itself instead.';
 
-/** Connects once at the start, so that a mistake shows before the first reading. */
-export async function openPostgres(database: PostgresDatabase, limits: Limits = LIMITS): Promise<Reader & { openSignal(): Promise<ReturnType<typeof watchSnapshot>> }> {
+/**
+ * Connects once at the start, so that a mistake shows before the first reading.
+ *
+ * RowRipple never has two connections at a time, because the app may need the second one. While a signal is
+ * open, readings use its connection. Without one, each reading has its own: an idle connection that nobody
+ * looks after would stop the app from recreating its database.
+ */
+export async function openPostgres(database: PostgresDatabase, limits: Limits = LIMITS): Promise<Reader & { openSignal(): Promise<ActivitySignal> }> {
   const { client: first, host } = await connectToFirst(database);
+  const { isPooled } = first;
   await first.end();
   const open = new Set<LocalClient>();
   let closed = false;
+  /** The connection of the signal, if one is open, and how to look on it. */
+  let kept: { readonly client: LocalClient; look(): Promise<string> } | null = null;
 
-  // Each reading has its own connection. An idle one would stop the app from recreating its database.
-  const attempt = async (options: ReadOptions, isLast: boolean): Promise<Reading> => {
+  let queue: Promise<unknown> = Promise.resolve();
+  let isReading = false;
+  const inTurn = <T>(step: () => Promise<T>): Promise<T> => {
+    const done = queue.then(step);
+    queue = done.catch(() => {});
+    return done;
+  };
+
+  const connectOnce = async (): Promise<LocalClient> => {
     const client = await connect(database, host);
+    if (closed) { await client.end().catch(() => {}); throw new Error('The reader is closed.'); }
     open.add(client);
-    try {
-      if (closed) throw new Error('closed');
-      return await inReading(client, () => readOnce(client, options, new Room(limits.memory), new Clock(limits), isLast));
-    } catch (e) {
-      if (e instanceof ReadAgain) throw e;
-      throw new Error(closed ? 'The reading was stopped.' : whyStopped(e), { cause: e });
-    } finally {
-      open.delete(client);
-      await client.end().catch(() => {});
-    }
+    client.once('end', () => open.delete(client));
+    return client;
+  };
+  const borrow = async <T>(use: (client: LocalClient) => Promise<T>): Promise<T> => {
+    const client = await connectOnce();
+    try { return await use(client); } finally { await client.end().catch(() => {}); }
+  };
+  const letGo = (): void => { kept?.client.connection.stream.destroy(); kept = null; };
+
+  const attempt = async (options: ReadOptions, isLast: boolean): Promise<Reading> => {
+    // A connection that died in its sleep would keep a reading waiting. A look gives up soon.
+    await kept?.look().catch(letGo);
+    const use = async (client: LocalClient): Promise<Reading> => {
+      try {
+        return await inReading(client, () => readOnce(client, options, new Room(limits.memory), new Clock(limits), isLast));
+      } catch (e) {
+        if (e instanceof ReadAgain) {
+          // Lets go of all locks at once, so that the app can go on.
+          if (kept) await client.query('ROLLBACK').catch(letGo);
+          throw e;
+        }
+        letGo();
+        throw new Error(closed ? 'The reading was stopped.' : whyStopped(e), { cause: e });
+      }
+    };
+    return kept ? use(kept.client) : borrow(use);
   };
 
   return {
-    async read(options = {}) {
-      for (let n = 1; ; n++) {
-        try { return await attempt(options, n === ATTEMPTS); } catch (e) { if (!(e instanceof ReadAgain)) throw e; }
-      }
-    },
-    async openSignal() {
-      const client = await connect(database, host);
-      if (closed) { await client.end(); throw new Error('The reader is closed.'); }
-      open.add(client);
-      return watchSnapshot(client, () => open.delete(client));
-    },
+    read: (options = {}) => inTurn(async () => {
+      isReading = true;
+      try {
+        for (let n = 1; ; n++) {
+          try { return await attempt(options, n === ATTEMPTS); } catch (e) { if (!(e instanceof ReadAgain)) throw e; }
+        }
+      } finally { isReading = false; }
+    }),
+    openSignal: () => inTurn(async () => {
+      if (isPooled) return visits((use) => inTurn(() => borrow(use)));
+      const client = await connectOnce();
+      const mine = { client, look: lookOn(client) };
+      kept = mine;
+      const leave = (): void => { if (kept === mine) kept = null; client.connection.stream.destroy(); };
+      let last: string;
+      try { last = await mine.look(); } catch (e) { leave(); throw e; }
+      return {
+        // During a reading there is nothing to ask: what is saved meanwhile shows in the first look after it.
+        look: async () => (isReading ? last : inTurn(async () => {
+          if (kept !== mine) throw new Error('the connection is gone');
+          return (last = await mine.look());
+        })),
+        async close() { leave(); },
+      };
+    }),
     async close() {
       closed = true;
       // Not end(): that would wait for the query that is still running.
@@ -110,5 +158,5 @@ async function readOnce(client: LocalClient, { muted = [], noTimeLimit = [] }: R
     }
   }
   const tables = catalog.sources.flatMap((source) => found.get(source) ?? []);
-  return { database: 'postgres', at, tables, notChecked, links: catalog.links, views: catalog.views, notes: catalog.notes };
+  return { database: 'postgres', at, tables, notChecked, links: catalog.links, views: catalog.views, notes: [...(client.isPooled ? [POOLED] : []), ...catalog.notes] };
 }

@@ -115,15 +115,14 @@ function fingerprint({ cells, madeAt }: Cells, computed: boolean): string | unde
 }
 
 /**
- * True if the rows keep time: whole minutes apart, or three or more evenly spread. Then a job
- * probably adds one now and then. Retries within a few seconds of each other don't count as that.
+ * True if three or more rows are evenly spaced. Then a job probably adds one now and then. Two rows
+ * never prove that: a save repeated after a time-out of exactly one minute is a common double. Quick
+ * retries, less than 5 seconds apart, don't count either.
  */
 function isFromClock(group: readonly Cells[]): boolean {
   const times = group.flatMap((g) => g.madeAt ?? []).sort((a, b) => a - b);
   const gaps = times.slice(1).map((t, i) => t - times[i]!);
-  const near = (a: number, b: number): boolean => Math.abs(a - b) <= 1000;
-  return gaps.length > 0 && gaps.every((g) => g >= 5000)
-    && (gaps.every((g) => near(g, Math.round(g / MINUTE_MS) * MINUTE_MS)) || (gaps.length > 1 && gaps.every((g) => near(g, gaps[0]!))));
+  return gaps.length > 1 && gaps.every((g) => g >= 5000 && Math.abs(g - gaps[0]!) <= 1000);
 }
 
 /** Values that a new row often has before anybody fills it in. */

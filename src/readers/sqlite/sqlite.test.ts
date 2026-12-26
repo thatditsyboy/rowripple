@@ -2,23 +2,17 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, fstatSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, fstatSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { endsWith, folderFor } from '../../../test/leftovers.ts';
 import { test } from '../../../test/time-limit.ts';
 import type { Reading } from '../../core/result.ts';
 import { couldChangeUnseen } from './file.ts';
 import { openSqlite } from './index.ts';
-
-function folderFor(t: TestContext): string {
-  const folder = mkdtempSync(path.join(tmpdir(), 'rowripple-sqlite-'));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  return folder;
-}
 
 function make(t: TestContext, sql: string, name = 'app.db'): string {
   const file = path.join(folderFor(t), name);
@@ -38,10 +32,9 @@ const reasons = (reading: Reading): Record<string, string> => Object.fromEntries
 
 /** Another program: runs SQL sent to it, one line at a time, and answers each. */
 async function program(t: TestContext, file: string): Promise<{ run(sql: string): Promise<void>; quit(): Promise<void>; kill(): Promise<void> }> {
-  const child: ChildProcess = spawn(process.execPath, ['--no-warnings', '-e', `
+  const child: ChildProcess = endsWith(t, spawn(process.execPath, ['--no-warnings', '-e', `
     const db = new (require('node:sqlite').DatabaseSync)(process.argv[1], { timeout: 5000 });
-    require('node:readline').createInterface({ input: process.stdin }).on('line', (sql) => { db.exec(JSON.parse(sql)); console.log('done'); }).on('close', () => db.close());`, file], { stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => child.kill('SIGKILL'));
+    require('node:readline').createInterface({ input: process.stdin }).on('line', (sql) => { db.exec(JSON.parse(sql)); console.log('done'); }).on('close', () => db.close());`, file], { stdio: ['pipe', 'pipe', 'inherit'] }));
   const ended = once(child, 'exit');
   return {
     async run(sql) { const answer = once(child.stdout!, 'data'); child.stdin!.write(`${JSON.stringify(sql)}\n`); await Promise.race([answer, ended.then(() => { throw new Error('the program stopped'); })]); },
@@ -157,11 +150,14 @@ test('mistakes in the path get a plain answer', async (t) => {
   assert.deepEqual(readdirSync(folder), ['notes.txt']);
 });
 
-test('a file name with signs that mean something in an address', async (t) => {
-  const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE v (a); INSERT INTO v VALUES (1)', 'a b?mode=rwc#%41.db');
-  assert.deepEqual(rows(await readOnce(file), 'v'), [['1']]);
-  assert.equal(readdirSync(path.dirname(file)).length, 1);
-});
+for (const name of ['a b&mode=rwc#%41.db', 'a b?mode=rwc#%41.db']) {
+  const skip = name.includes('?') && process.platform === 'win32' && 'Windows allows no question mark in a file name';
+  test(`a file name with signs that mean something in an address: ${name}`, { skip }, async (t) => {
+    const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE v (a); INSERT INTO v VALUES (1)', name);
+    assert.deepEqual(rows(await readOnce(file), 'v'), [['1']]);
+    assert.equal(readdirSync(path.dirname(file)).length, 1);
+  });
+}
 
 test('an app that was killed: its last rows are seen and its files stay exactly as they were', async (t) => {
   const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE v (a)');
@@ -238,7 +234,7 @@ test('side files that stayed because the app closed during a reading are mention
   // Stands in for a long reading. Like ours, it can't tidy up when it is the last one to leave.
   const slow = spawn(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(process.argv[1], { readOnly: true });
     db.exec('BEGIN'); db.prepare('SELECT * FROM v').all(); console.log('reading'); process.stdin.on('data', () => { db.close(); process.exit(); });`, file], { stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => slow.kill('SIGKILL'));
+  endsWith(t, slow);
   await once(slow.stdout, 'data');
   await app.run('INSERT INTO v VALUES (5)');
   await app.quit();
@@ -268,7 +264,7 @@ test('an app that opens and closes the file for every write: always read, never 
     WITH RECURSIVE c (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 3000) INSERT INTO m SELECT i FROM c; CREATE TABLE z (n); INSERT INTO z VALUES (0)`);
   const app = spawn(process.execPath, ['--no-warnings', '-e', `const { DatabaseSync } = require('node:sqlite');
     setInterval(() => { const db = new DatabaseSync(process.argv[1], { timeout: 5000 }); db.exec('BEGIN; UPDATE a SET n = n + 1; UPDATE z SET n = n + 1; COMMIT'); db.close(); }, 3);`, file], { stdio: 'inherit' });
-  t.after(() => app.kill('SIGKILL'));
+  endsWith(t, app);
   const reader = await openSqlite({ kind: 'sqlite', file });
   const seen = new Set<string>();
   for (let i = 0; i < 400 && seen.size < 10; i++) {
@@ -437,7 +433,7 @@ test('an app without a write-ahead log waits only for the copy, not for the whol
   const app = spawn(process.execPath, ['--no-warnings', '-e', `const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]); let since = 0, longest = 0; console.log('ready');
     process.stdin.on('data', () => { console.log(longest); longest = 0; });
     const attempt = () => { try { db.exec('BEGIN EXCLUSIVE; ROLLBACK'); if (since) longest = Math.max(longest, performance.now() - since); since = 0; } catch { since ||= performance.now(); } setTimeout(attempt, 1); }; attempt();`, file], { stdio: ['pipe', 'pipe', 'inherit'] });
-  t.after(() => app.kill('SIGKILL'));
+  endsWith(t, app);
   await once(app.stdout, 'data');
   const reader = await openSqlite({ kind: 'sqlite', file });
   await reader.read();

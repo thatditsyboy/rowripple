@@ -73,12 +73,12 @@ npx rowripple run --db "$DATABASE_URL" --json changes.json -- npm test
 <details>
 <summary>More limits</summary>
 
-- "Look here" appears when rows added to one table are the same except for an id the app made up and times from this action. If it doesn't appear, there can still be a double, for example in log tables or with unusual ids, so look at the rows too.
-- RowRipple has been tested only on a Mac and with Postgres 17. Windows, Linux, other versions of Postgres and connection poolers such as PgBouncer are untested. Give it the address of Postgres itself, not of a pooler.
+- "Look here" appears when RowRipple notices that rows added to one table are the same except for an id the app made up and times from this action. It doesn't notice every double: it stays silent about log tables, unusual ids, three or more rows that arrive at regular intervals, most large imports and tables that also lost rows, so look at the rows too.
+- RowRipple has been tested only on a Mac and with Postgres 17. Windows, Linux and other versions of Postgres are untested. Give it the address of Postgres itself, not of a connection pooler such as PgBouncer: if the pooler has few connections, your app may have to wait while RowRipple reads.
 - A column that is added or dropped between the readings is not compared, and a note names it. A renamed table shows as all its old rows removed and all its new rows added. If a table is replaced by one with the same columns, their rows are compared one by one, without a note. Only if no column is the same are all rows shown as removed and added.
 - In a table without a primary key, an edited row shows as one removed and one added.
 - Only rows are compared. Counters (sequences), indexes, triggers, other structure and Postgres large objects are not.
-- RowRipple logs in for each reading, and its own queries appear in the query log of your Postgres, if you keep one. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
+- RowRipple uses one connection to Postgres. If it is the last free one, RowRipple leaves it to your app and reads only when you press "Check now". It checks every 2 seconds, so an app that suddenly needs every connection can still be refused one. RowRipple's own queries appear in the query log of your Postgres, if you keep one. If your Postgres runs a trigger at every login and that trigger writes rows, those rows can be listed too. A note says so.
 - Postgres money values are always shown like $12.34, whatever currency your database uses.
 - An app can attach a second SQLite file to its first one. RowRipple sees only the file you name, and can't notice the other.
 - While RowRipple copies a SQLite file, an app that never waits for locks can now and then get "database is locked". RowRipple steps aside when a Postgres migration needs a table, but the migration can wait a moment.

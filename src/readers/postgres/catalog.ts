@@ -77,7 +77,7 @@ export async function readCatalog(client: pg.Client): Promise<Catalog> {
   const notChecked: NotChecked[] = [];
   const views: TableRef[] = [];
   const notes: string[] = [];
-  if (has!.login_trigger) notes.push('This database runs a trigger at every login. RowRipple logs in for each reading, so rows that this trigger writes can be listed here too.');
+  if (has!.login_trigger) notes.push('This database runs a trigger at every login. RowRipple logs in at the start and sometimes again, so rows that this trigger writes can be listed here too.');
   for (const r of relations) {
     const table = { schema: r.schema, name: r.name };
     if (r.kind === 'v') { views.push(table); continue; }

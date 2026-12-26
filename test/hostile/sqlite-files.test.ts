@@ -2,23 +2,19 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { Result } from '../../src/core/result.ts';
+import { folderFor } from '../leftovers.ts';
 import { test } from '../time-limit.ts';
 import { randomFrom } from '../generated/random.ts';
 import { rowripple } from './product.ts';
 
-function folderFor(t: TestContext): string {
-  const folder = mkdtempSync(path.join(os.tmpdir(), 'rowripple-files-'));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  return folder;
-}
+const WINDOWS = process.platform === 'win32';
 function make(t: TestContext, sql: string, name = 'app.db'): string {
   const file = path.join(folderFor(t), name);
   const db = new DatabaseSync(file);
@@ -54,7 +50,7 @@ test('columns and views that would take for ever to work out', async (t) => {
   assert.ok(result!.views.some((v) => v.name === 'endless'));
 });
 
-test('pipes and links in place of side files', { skip: process.platform === 'win32' ? 'Windows has no pipes among files' : false }, async (t) => {
+test('pipes in place of side files', { skip: WINDOWS && 'Windows has no pipes among files' }, async (t) => {
   for (const sides of [['-journal'], ['-wal'], ['-wal', '-shm']]) {
     const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE plain (id integer)');
     for (const side of sides) execFileSync('mkfifo', [`${file}${side}`]);
@@ -62,6 +58,9 @@ test('pipes and links in place of side files', { skip: process.platform === 'win
     assert.notEqual(code, 0, sides.join());
     assert.match(err, /is not an ordinary file/);
   }
+});
+
+test('links in place of side files', async (t) => {
   for (const side of ['-journal', '-wal', '-shm']) {
     const file = make(t, 'PRAGMA journal_mode = WAL; CREATE TABLE plain (id integer)');
     const other = path.join(folderFor(t), 'diary.txt');
@@ -72,11 +71,17 @@ test('pipes and links in place of side files', { skip: process.platform === 'win
   }
 });
 
-test('file names that look like settings, and files that are no database', async (t) => {
-  for (const name of ['a?mode=rwc&immutable=1.db', 'a#b.db', '100%41.db', 'new\nline.db', ' .db', "it's.db"]) {
+async function readNamed(t: TestContext, names: readonly string[]): Promise<void> {
+  for (const name of names) {
     const { result, err } = await readUnharmed(make(t, 'CREATE TABLE plain (id integer)', name));
     assert.deepEqual(result?.checked.map((c) => c.table.name), ['plain'], `${JSON.stringify(name)}: ${err}`);
   }
+}
+
+test('file names with signs that Windows does not allow', { skip: WINDOWS && 'Windows allows no such file names' }, (t) => readNamed(t, ['a?mode=rwc&immutable=1.db', 'new\nline.db', '"<x>|*.db']));
+
+test('file names that look like settings, and files that are no database', async (t) => {
+  await readNamed(t, ['a&mode=rwc&immutable=1.db', 'a#b.db', '100%41.db', ' .db', "it's.db", '\u202egpj.db']);
   const folder = folderFor(t);
   for (const [name, bytes] of [['text.db', 'just text\n'.repeat(500)], ['short.db', 'SQLite format 3\0'], ['zeros.db', '\0'.repeat(8192)], ['header.db', `SQLite format 3\0${'\xff'.repeat(4096)}`]] as const) {
     writeFileSync(path.join(folder, name), bytes, 'latin1');

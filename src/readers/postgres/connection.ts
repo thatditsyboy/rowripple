@@ -11,6 +11,8 @@ export interface LocalClient extends Client {
   readonly guard: RowGuard;
   /** The major version of the server. */
   version: number;
+  /** A connection pooler stands in between, so the server connection is one of those the app shares. */
+  isPooled: boolean;
 }
 
 /**
@@ -35,12 +37,15 @@ export async function inReading<T>(client: LocalClient, read: () => Promise<T>):
   await client.query(beginReading(client.version));
   const result = await read();
   await client.query('COMMIT');
+  // The next answers on this connection are not rows of a table.
+  client.guard.allow(Infinity, Infinity);
   return result;
 }
 
 /** Asked for by the driver only if the server wants a password. */
 class NoPassword extends Error {}
 class TooOld extends Error {}
+class NoAnswer extends Error {}
 
 const DirectClient = await loadDriver();
 
@@ -55,6 +60,7 @@ async function loadDriver(): Promise<new (config: ClientConfig) => LocalClient> 
   return class extends pg.Client {
     readonly guard = new RowGuard();
     version = 0;
+    isPooled = false;
 
     constructor(config: ClientConfig) {
       super(config);
@@ -97,21 +103,27 @@ export async function connect(database: PostgresDatabase, host: string): Promise
     host, port: database.port, user: database.user, database: database.database, ssl: database.ssl, sslnegotiation: 'postgres',
     // A function also keeps the driver from looking in PGPASSWORD or a password file.
     password: () => { const password = database.password(); if (password === undefined) throw new NoPassword(); return password; },
-    connectionTimeoutMillis: CONNECT_MS,
   });
   // Without a listener a lost connection would end the program. The running query fails as well.
   client.on('error', () => {});
+  // Also covers the questions after the login: a pooler lets us in and may then keep us waiting for a connection.
+  let isLate = false;
+  const timer = setTimeout(() => { isLate = true; client.connection.stream.destroy(); }, CONNECT_MS);
   try {
     await client.connect();
     // SHOW looks nothing up by name, unlike a query.
     const { rows } = await client.query<{ server_version_num: string }>('SHOW server_version_num');
     client.version = Math.floor(Number(rows[0]!.server_version_num) / 10_000);
     if (client.version < OLDEST_VERSION) throw new TooOld(`This is Postgres ${client.version}. RowRipple needs version ${OLDEST_VERSION} or newer. Use a newer Postgres for this app, if it allows that.`);
+    // A pooler makes up the number that it gives at login. With their full names, only Postgres's own can run.
+    const { rows: [own] } = await client.query<{ pid: number }>('SELECT pg_catalog.pg_backend_pid() AS pid');
+    client.isPooled = own!.pid !== (client as unknown as { processID: number | null }).processID;
     return client;
-  } catch (e) {
-    await client.end().catch(() => {});
+  } catch (error) {
+    const e = isLate ? new NoAnswer('', { cause: error }) : error;
+    if (isLate) client.connection.stream.destroy(); else await client.end().catch(() => {});
     throw new Error(explain(e, database, host), { cause: e });
-  }
+  } finally { clearTimeout(timer); }
 }
 
 /** Never repeats the driver's message, which may hold private parts of the address. */
@@ -120,12 +132,13 @@ function explain(e: unknown, { port, user, database }: PostgresDatabase, host: s
   if (e instanceof NoPassword) return `Postgres asks for the password of user "${user}", but none was given. Add it to the address, as in postgres://USER:PASSWORD@localhost:5432/NAME.`;
   const code = codeOf(e);
   const place = host.startsWith('/') ? host : `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
+  if (e instanceof NoAnswer || code === '08P01') return `The database at ${place} gave no answer in time. If this is the address of a connection pooler such as PgBouncer, all its connections may be in use: give RowRipple the address of Postgres itself.`;
   switch (code) {
     case 'ECONNREFUSED': case 'ENOENT': return `No database answers at ${place}. Start it (with Docker: "docker compose up"), or correct the port in the address.`;
     case '28P01': return `Postgres refused the password for user "${user}". Correct it where the address comes from, for example in the app's .env file.`;
     case '28000': return `Postgres does not let user "${user}" in. Check the address and the server's access rules.`;
     case '3D000': return `There is no database called "${database}" at ${place}. Create it as the app's instructions say, or correct the name in the address.`;
-    case '53300': return 'Postgres has no free connection left. Close a program that uses it, then try again.';
+    case '53300': return `Postgres accepts no more connections for user "${user}" now: a limit of the server, the database or this user is reached. Close a program that uses one or raise the limit, then try again.`;
     case '57P03': return 'Postgres is still starting or stopping. Try again in a moment.';
     default: return `The database at ${place} could not be opened${code ? ` (error ${code})` : ''}. Check that it is Postgres and that it is running.`;
   }

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { afterEach } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { tableId, type Reader, type Reading, type ReadOptions, type TableRef, type Value } from '../core/result.ts';
+import { NoRoom, tableId, type Reader, type Reading, type ReadOptions, type TableRef, type Value } from '../core/result.ts';
 import { ActionLog, newRows, trusted } from './action.ts';
 import { startSession, TIMING, type Session } from './index.ts';
 import { tablesCalled } from './named.ts';
 import { test } from '../../test/time-limit.ts';
 
 /** The real times, 20 times faster. */
-const FAST: typeof TIMING = { look: 5, idleAfter: 3000, idleLook: 50, retry: 30, quietWatch: 150, quiet: 50, patience: 250, timer: 100, longestRest: 500, quickReading: 100 };
+const FAST: typeof TIMING = { look: 5, idleAfter: 3000, idleLook: 50, retry: 30, crowdedRetry: 200, quietWatch: 150, quiet: 50, patience: 250, timer: 100, longestRest: 500, quickReading: 100 };
 const open: Session[] = [];
 afterEach(() => { for (const s of open.splice(0)) s.close(); });
 const table = (name: string): TableRef => ({ schema: null, name });
@@ -17,7 +17,7 @@ const table = (name: string): TableRef => ({ schema: null, name });
 function fake(options: { signal?: boolean; takes?: number } = {}) {
   const db = {
     tables: { orders: ['1'], jobs: [] } as Record<string, string[]>, keyed: true, takes: options.takes ?? 1,
-    reads: 0, busy: 0, looks: 0, slow: [] as string[], down: false, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
+    reads: 0, busy: 0, looks: 0, slow: [] as string[], down: false, crowded: false, tries: 0, spoil: false, moves: 0, signals: 0, readAt: [] as number[], asked: [] as ReadOptions[],
     save(name: string, ...ids: string[]) { db.tables[name] = [...db.tables[name]!, ...ids]; db.moves++; },
   };
   const read = async (asked: ReadOptions = {}): Promise<Reading> => {
@@ -42,9 +42,11 @@ function fake(options: { signal?: boolean; takes?: number } = {}) {
   const reader: Reader = { read, async close() {} };
   if (options.signal !== false) {
     reader.openSignal = async () => {
+      db.tries++;
       if (db.down) throw new Error('down');
+      if (db.crowded) throw new NoRoom();
       db.signals++;
-      return { async look() { db.looks++; if (db.down) throw new Error('down'); return String(db.moves); }, async close() { db.signals--; } };
+      return { async look() { db.looks++; if (db.down) throw new Error('down'); if (db.crowded) throw new NoRoom(); return String(db.moves); }, async close() { db.signals--; } };
     };
   }
   return { db, reader };
@@ -344,6 +346,26 @@ test('work that is rolled back, or done elsewhere, gives a true result: no chang
   db.moves++;
   await until('a reading', () => s.state().action !== null);
   assert.deepEqual([ids(s), s.state().action!.newsAt], [[], null]);
+});
+
+test('without a connection to spare it leaves, tries seldom, still reads when asked, and comes back', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await s.ready;
+  db.crowded = true;
+  await until('crowded', () => s.state().watching === 'crowded');
+  assert.equal(db.signals, 0, 'it kept its connection');
+  db.save('orders', '2');
+  const [tries, reads] = [db.tries, db.reads];
+  await sleep(500);
+  assert.ok(db.tries - tries >= 1 && db.tries - tries <= 3, `${db.tries - tries} tries`);
+  assert.equal(db.reads, reads, 'it read by itself');
+  await s.checkNow();
+  assert.deepEqual([ids(s), s.state().watching, s.state().error], [['2'], 'crowded', null]);
+  db.crowded = false;
+  db.save('orders', '3');
+  await until('both rows', () => ids(s)?.length === 2);
+  assert.equal(s.state().watching, 'signal');
 });
 
 test('a lost signal is said, and what was saved meanwhile shows once it is back', async () => {

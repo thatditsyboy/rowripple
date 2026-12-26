@@ -1,7 +1,8 @@
 /** A new SQLite file for each case, in its own temporary folder. */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,6 +13,18 @@ export interface SqliteDb extends Db {
   readonly database: SqliteDatabase;
   /** Closes the app, as if it were not running. Later calls to `run` open it again. */
   stopApp(): void;
+  /** Fails if this process still has the file, or one beside it, open. Only while the app is stopped. */
+  assertLetGo(): void;
+}
+
+/** The files of a folder that this process has open. Each system has its own way to tell. */
+function openFiles(folder: string): string[] {
+  const real = realpathSync(folder);
+  const inside = (name: string): string[] => (name.startsWith(real) ? [path.basename(name)] : []);
+  if (process.platform === 'linux') return readdirSync('/proc/self/fd').flatMap((fd) => { try { return inside(readlinkSync(`/proc/self/fd/${fd}`)); } catch { return []; } });
+  // Windows lets nobody rename a file that is open.
+  if (process.platform === 'win32') return readdirSync(real).filter((name) => { const at = path.join(real, name); try { renameSync(at, `${at}.moved`); renameSync(`${at}.moved`, at); return false; } catch { return true; } });
+  return spawnSync('lsof', ['-Fn', '-p', String(process.pid)], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.startsWith('n')).flatMap((l) => inside(l.slice(1)));
 }
 
 const program = (file: string): DatabaseSync => new DatabaseSync(file, { timeout: 2000 });
@@ -27,6 +40,7 @@ export const freshSqlite = (journal: 'WAL' | 'DELETE') => async (): Promise<Sqli
 
   return {
     kind: 'sqlite', schema: null, database: { kind: 'sqlite', file }, stopApp,
+    assertLetGo() { assert.deepEqual(openFiles(folder), [], 'the reader still has the file open'); },
     run: async (sql) => { running().exec(sql); },
     async session(): Promise<Session> {
       const other = program(file);
@@ -54,6 +68,6 @@ export const freshSqlite = (journal: 'WAL' | 'DELETE') => async (): Promise<Sqli
     },
     assertGone: async () => {},
     auditTrigger: 'CREATE TRIGGER copy_id AFTER INSERT ON orders BEGIN INSERT INTO audit VALUES (NEW.id); END',
-    async close() { stopApp(); rmSync(folder, { recursive: true, force: true }); },
+    async close() { stopApp(); rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); },
   };
 };

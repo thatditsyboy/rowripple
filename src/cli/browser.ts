@@ -24,7 +24,8 @@ export function openBrowser(address: string): () => void {
     writeFileSync(file, `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=${target}"><title>RowRipple</title><a href="${target}">Open RowRipple</a>\n`, { mode: 0o600 });
   } catch { remove(); return () => {}; }
   const [command, ...args] = process.platform === 'darwin' ? ['open'] : process.platform === 'win32' ? ['cmd', '/c', 'start', ''] : ['xdg-open'];
-  spawn(command!, [...args, file], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+  // Some failures are thrown at once and others are told later, such as when a rule of the system forbids it.
+  try { spawn(command!, [...args, file], { stdio: 'ignore', detached: true }).on('error', () => {}).unref(); } catch { remove(); return () => {}; }
   setTimeout(remove, KEEP_FILE).unref();
   return remove;
 }

@@ -363,7 +363,7 @@ test('a path after --db or pasted means exactly that file; in .env it keeps its 
   assert.equal(missing.database, null);
   assert.match(missing.screen, /isn't there/);
   assert.equal(nameOf((await run(folder, null, { db: 'file:./only.db' })).database), path.join(folder, 'prisma/only.db'));
-  assert.equal(nameOf((await run(folderWith(t, { ...files, '.env': 'DATABASE_URL=only.db' }), ['y'])).database)?.endsWith('prisma/only.db'), true);
+  assert.equal(nameOf((await run(folderWith(t, { ...files, '.env': 'DATABASE_URL=only.db' }), ['y'])).database)?.endsWith(path.join('prisma', 'only.db')), true);
 });
 
 test('the hidden question hides typing also after another question', { timeout: 10_000 }, async () => {

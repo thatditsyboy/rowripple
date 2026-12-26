@@ -179,6 +179,33 @@ export const sqliteCases: SqliteCase[] = [
   },
 ];
 
+/** On Windows, nobody can delete, replace or rename a file while somebody has it open. */
+export const sqliteLetsGo: SqliteCase = {
+  name: 'the file is let go after every reading, so the app can replace it',
+  async run(t) {
+    await t.db.run("CREATE TABLE plain (id integer); INSERT INTO plain VALUES (1); CREATE VIRTUAL TABLE lost USING fts5(body, content='gone'); CREATE VIEW v AS SELECT * FROM plain");
+    const reader = await t.open();
+    // The reader stays open all the time, as it does while somebody watches.
+    await read(reader);
+    t.db.stopApp();
+    t.db.assertLetGo();
+    await read(reader);
+    t.db.assertLetGo();
+    const signal = await reader.openSignal().catch(() => undefined);
+    await signal?.look();
+    await read(reader, { muted: [{ schema: null, name: 'plain' }] });
+    t.db.assertLetGo();
+
+    // A reading that fails because the file is held must let go as well.
+    const other = await t.db.session();
+    await other.run('BEGIN EXCLUSIVE');
+    await reader.read().catch(() => {});
+    await other.close();
+    t.db.assertLetGo();
+    await signal?.close();
+  },
+};
+
 /** Only in the older journal mode can a writer keep readers out completely. */
 export const sqliteBusyCases: SqliteCase[] = [
   {

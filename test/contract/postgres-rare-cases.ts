@@ -166,7 +166,7 @@ export const postgresRareCases: PgCase[] = [
         const other = s['vartype'] === 'bool' ? (s['setting'] === 'on' ? 'off' : 'on') : (s['enumvals'] as string[]).find((v) => v !== s['setting']);
         if (other !== undefined) await t.db.run(`ALTER DATABASE ${name} SET ${s['name']} = '${other}'`);
       }
-      for (const locale of ['de_DE.UTF-8', 'de_DE.utf8', 'ja_JP.UTF-8']) if (await t.db.run(`ALTER DATABASE ${name} SET lc_monetary = '${locale}'`).then(() => true, () => false)) break;
+      for (const locale of ['de_DE.UTF-8', 'de_DE.utf8', 'German_Germany.1252', 'ja_JP.UTF-8', 'en_GB.UTF-8']) if (await t.db.run(`ALTER DATABASE ${name} SET lc_monetary = '${locale}'`).then(() => true, () => false)) break;
       assertChanges(t, before, await look(t.db, await t.open()), []);
     },
   },

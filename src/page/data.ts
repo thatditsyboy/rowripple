@@ -116,9 +116,10 @@ export function pageData(state: SessionState, app: AppLink | null = null): PageD
       action === null ? `Watching ${count(start!.tables, 'table')}.` : '',
     ].filter(Boolean).join(' '),
     next: !isReady ? 'This takes a few seconds. What you click now will not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
-      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : state.watching === 'lost' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
+      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : state.watching === 'lost' || state.watching === 'crowded' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [
       state.watching === 'lost' ? 'RowRipple lost its connection to the database and keeps trying to get it back. Until then, new changes don\'t appear by themselves; "Check now" works as soon as the database does.' : '',
+      state.watching === 'crowded' ? 'The database has no connection to spare, so RowRipple left the last one to your app. New changes don\'t appear by themselves for now: press "Check now" after your click. RowRipple looks every 30 seconds whether there is room again.' : '',
       error ?? '',
     ].filter(Boolean).join(' ') || null,
     notChecked: !isReady || noResult ? null : isBlind ? whyBlind(action?.result.notChecked ?? start!.notChecked) : action ? notCheckedLine(action.result.notChecked, 'Every table was checked.', 'not checked') : notCheckedLine(start!.notChecked, 'Every table can be checked.', 'can\'t be checked'),
@@ -267,7 +268,7 @@ function inWords(relation: Relation | null, out: readonly LinkOut[], noisy: Read
     const more = relation.tables.length - 2;
     said.push({ before: '', tables: relation.tables.slice(0, 2).map((t) => name(t)), after: `${more > 0 ? `and ${more} more ` : ''}${relation.tables.length === 1 ? 'refers' : 'refer'} to it` });
   } else if (relation?.kind === 'same row') said.push({ before: `same row in ${named(relation.through).name} as`, tables: [name(relation.tables[0]!)], after: '' });
-  if (unused.length > 0) said.push({ before: 'has a declared link, not used by these rows, to', tables: unused, after: '' });
+  if (unused.length > 0) said.push({ before: 'can refer to', tables: unused, after: '(but to none of its rows listed here)' });
   return said;
 }
 

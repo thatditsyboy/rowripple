@@ -97,6 +97,8 @@ test('times inside rows are explained only where there are some', () => {
 test('while the connection is lost it does not promise that rows appear by themselves', () => {
   assert.match(page({}), /appear here by themselves/);
   assert.doesNotMatch(page({ watching: 'lost' }), /appear here by themselves/);
+  assert.doesNotMatch(page({ watching: 'crowded' }), /appear here by themselves/);
+  assert.match(page({ watching: 'crowded' }), /no connection to spare[^]*press &#34;Check now&#34; after your click/);
 });
 
 test('late rows say so; tables that were already changing are counted apart and folded', () => {
@@ -184,7 +186,7 @@ test('the row that most others point to comes first, tables without a link last'
     ['emails', 'same row in users as orders'], ['prices', 'refers to lines'], ['caches', ''], ['sessions', '']];
   assert.deepEqual(order(changes, links), expected);
   // Only links between these very rows count, not links between their tables.
-  assert.deepEqual(order([add('lines', { id: '1', order_id: '8' }), add('orders', { id: '9' })], links), [['lines', 'has a declared link, not used by these rows, to orders'], ['orders', '']]);
+  assert.deepEqual(order([add('lines', { id: '1', order_id: '8' }), add('orders', { id: '9' })], links), [['lines', 'can refer to orders (but to none of its rows listed here)'], ['orders', '']]);
   assert.deepEqual(order(changes, []).map(([name]) => name), ['caches', 'emails', 'lines', 'orders', 'prices', 'addresses', 'payments', 'sessions']);
   // A new row counts more than an old one that more tables point to, such as the customer.
   const customer = [add('users', { id: '3' }, 'changed'), add('emails', { id: '4', user_id: '3' }), add('orders', { id: '9', user_id: '3' }), add('payments', { id: '1', order_id: '9' })];
@@ -201,7 +203,7 @@ test('every declared link between the changed tables is shown, also between equa
   assert.equal(texts['prices'], 'refers to orders, lines');
   assert.equal(texts['lines'], 'refers to orders, stock');
   assert.equal(texts['orders'], 'refers to addresses (2 links), orders; 2 tables below refer to it');
-  assert.match(texts['stock']!, /has a declared link, not used by these rows, to orders$/);
+  assert.match(texts['stock']!, /can refer to orders \(but to none of its rows listed here\)$/);
   assert.doesNotMatch(JSON.stringify(texts), /unchanged/);
   const html = page({ action: asAction({ changes, links, findings: [] }, { background: [false, false, false, true, false] }) });
   const to = /refers to <a[^>]*>[^]*?orders<\/bdi><\/span><\/a>, <a href="#(background-[\w-]+)"/.exec(html)!;

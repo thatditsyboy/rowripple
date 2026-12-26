@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { startOfScript } from './windows.ts';
+
+const env = { PATH: 'relative;"C:\\Program Files\\nodejs";C:\\tools', PATHEXT: '.COM;.EXE;.BAT;.CMD', ComSpec: 'C:\\Windows\\cmd.exe' };
+const find = (name: string, ...files: string[]) => startOfScript(name, ['test'], env, (f) => files.some((x) => x.toLowerCase() === f.toLowerCase()));
+
+test('a script is found as Windows does, and started through cmd.exe', () => {
+  const npm = 'C:\\Program Files\\nodejs\\npm.cmd';
+  assert.deepEqual(find('npm', npm), { file: 'C:\\Windows\\cmd.exe', args: ['/d', '/s', '/c', '"C:\\Program^ Files\\nodejs\\npm.CMD ^"test^""'], verbatim: true });
+  assert.ok(find('npm.cmd', npm));
+  assert.ok(find('.\\go', 'go.cmd') && find('./sub/go.bat', 'sub\\go.bat'));
+});
+
+test('programs, unknown names and scripts in the current folder are left alone', () => {
+  assert.equal(find('node', 'C:\\tools\\node.exe', 'C:\\tools\\node.cmd'), null);
+  assert.equal(find('nothing'), null);
+  assert.equal(find('npm', 'npm.cmd', 'relative\\npm.cmd'), null);
+});
+
+// What is right here only Windows itself can say.
+test('every argument arrives as it was written', { skip: process.platform !== 'win32' && 'only Windows has cmd.exe' }, () => {
+  const folder = mkdtempSync(path.join(os.tmpdir(), 'windows test & '));
+  const args = ['plain', 'two words', '', 'a"b', 'end\\', 'c:\\x\\"y"', '100%', '%PATH%', 'a&echo hacked', 'x|y>z<w', '^', '!wow!', '(a)', "it's", 'é'];
+  try {
+    const shims = path.join(folder, 'node_modules', '.bin');
+    mkdirSync(shims, { recursive: true });
+    writeFileSync(path.join(folder, 'show.cjs'), 'console.log(JSON.stringify(process.argv.slice(2)))');
+    const script = `@"${process.execPath}" "${path.join(folder, 'show.cjs')}" %*\r\n`;
+    writeFileSync(path.join(shims, 'show.cmd'), script);
+    const start = startOfScript(path.join(shims, 'show'), args)!;
+    const { stdout, stderr } = spawnSync(start.file, [...start.args], { windowsVerbatimArguments: true, encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(stdout || JSON.stringify(stderr)), args);
+    const npm = startOfScript('npm', ['--version'])!;
+    assert.match(spawnSync(npm.file, [...npm.args], { windowsVerbatimArguments: true, encoding: 'utf8' }).stdout, /^\d+\./);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});

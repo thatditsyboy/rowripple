@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { closeSync, openSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +16,7 @@ import { printable } from './find-db/address.ts';
 import { chooseDatabase } from './find-db/index.ts';
 import { sentenceFor, whyNotStarted } from './messages/errors.ts';
 import { RUN_HELP } from './messages/help.ts';
+import { startOfScript } from './windows.ts';
 
 /** RowRipple itself failed. 70 is "internal software error" in the old sysexits list, and rare elsewhere. */
 export const OUR_FAILURE = 70;
@@ -96,7 +97,7 @@ function beforeCommand(args: readonly string[]): string[] {
 }
 
 /** How every result starts. A database or a file of somebody's own doesn't, so a wrong name costs nothing here. */
-const OLD_RESULT = /^\s*\{\s*"format"\s*:\s*\d+\s*,\s*"database"\s*:/;
+const OLD_RESULT = /^\s*\{\s*"format"\s*:\s*\d+\s*,\s*"database"\s*:\s*"(?:postgres|sqlite)"\s*,\s*"from"\s*:\s*\d{12,}\s*,/;
 
 /**
  * Deletes what an earlier run wrote to the file of --json, so that no failure can leave it there to be taken
@@ -195,7 +196,9 @@ const OWN_GROUP = !HAS_TERMINAL && process.platform !== 'win32';
 
 /** `quiet` sends the command's output to standard error, so that it can't mix with our JSON. */
 function start([name = '', ...args]: readonly string[], quiet: boolean): ChildProcess {
-  try { return spawn(name, args, { stdio: ['inherit', quiet ? 2 : 'inherit', 'inherit'], detached: OWN_GROUP }); } catch (e) { throw cannotStart(name, (e as NodeJS.ErrnoException).code); }
+  const script = process.platform === 'win32' ? startOfScript(name, args) : null;
+  const options: SpawnOptions = { stdio: ['inherit', quiet ? 2 : 'inherit', 'inherit'], detached: OWN_GROUP, windowsVerbatimArguments: script !== null };
+  try { return spawn(script?.file ?? name, script?.args ?? args, options); } catch (e) { throw cannotStart(name, (e as NodeJS.ErrnoException).code); }
 }
 
 const cannotStart = (name: string, code?: string): NotStarted =>
