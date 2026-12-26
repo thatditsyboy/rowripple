@@ -1,7 +1,7 @@
 <h1>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
-  <img src="docs/images/banner-light.svg" alt="RowRipple. Click in an app. See which rows changed in its database.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/banner-dark.svg">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/banner-light.svg" alt="RowRipple. Click in an app. See which rows changed in its database.">
 </picture>
 </h1>
 
@@ -12,10 +12,10 @@
 ## See it in 13 seconds
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/demo-dark.png">
-  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/images/demo-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.gif">
-  <img src="docs/images/demo-light.gif" alt="A demo shop. One click on Place order. RowRipple then shows: 5 rows changed in 4 tables. Look here: emails got 2 rows that differ only in id.">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/demo-dark.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/demo-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/demo-dark.gif">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/demo-light.gif" alt="A demo shop. One click on Place order. RowRipple then shows: 5 rows changed in 4 tables. Look here: emails got 2 rows that differ only in id.">
 </picture>
 
 The shop said all was well. RowRipple shows that the one order **queued the same email twice**. Try it yourself, without a database of your own:
@@ -27,8 +27,8 @@ npx rowripple demo
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.svg">
-  <img src="docs/images/how-light.svg" alt="1. RowRipple reads your database. 2. You click in your app. 3. It reads again and shows only the rows that are different.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/how-dark.svg">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/how-light.svg" alt="1. RowRipple reads your database. 2. You click in your app. 3. It reads again and shows only the rows that are different.">
 </picture>
 
 - **Nothing to add to your app.** No plugin, no code, no trigger.
@@ -49,8 +49,8 @@ npx rowripple
 ```
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-1-dark.png">
-  <img src="docs/images/step-1-light.png" width="800" alt="The terminal. RowRipple found the database shop in .env and asks: Read this database? The answer is yes.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-1-dark.png">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-1-light.png" width="800" alt="The terminal. RowRipple found the database shop in .env and asks: Read this database? The answer is yes.">
 </picture>
 
 It looks for the database address in `DATABASE_URL` and your `.env` files, and asks before it reads. **For a SQLite file**, name it:
@@ -62,8 +62,8 @@ npx rowripple --db ./app.db
 ### 2. Wait for "Ready", then click in your app
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-2-dark.png">
-  <img src="docs/images/step-2-light.png" width="800" alt="The RowRipple page in the browser. It says: Ready. Click something in your app.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-2-dark.png">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-2-light.png" width="800" alt="The RowRipple page in the browser. It says: Ready. Click something in your app.">
 </picture>
 
 A page opens in your browser. When it says "Ready", do one thing in your app: press a button, send a form, place an order.
@@ -71,8 +71,8 @@ A page opens in your browser. When it says "Ready", do one thing in your app: pr
 ### 3. Read the result
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-3-dark.png">
-  <img src="docs/images/step-3-light.png" width="800" alt="The result: 2 rows changed in 2 tables. One order was added, and the quantity in stock went from 12 to 11. Numbers 1 to 4 mark the parts explained below.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-3-dark.png">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-3-light.png" width="800" alt="The result: 2 rows changed in 2 tables. One order was added, and the quantity in stock went from 12 to 11. Numbers 1 to 4 mark the parts explained below.">
 </picture>
 
 1. **How much changed.** RowRipple compared a reading from before your click with one from after it.
@@ -109,15 +109,15 @@ npx rowripple run --yes --json changes.json -- npm test
 ## Share a report
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/step-4-dark.png">
-  <img src="docs/images/step-4-light.png" width="800" alt="The page Save a report. On the left, a tick box for each column. On the right, a preview in which all values are hidden.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-4-dark.png">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/step-4-light.png" width="800" alt="The page Save a report. On the left, a tick box for each column. On the right, a preview in which all values are hidden.">
 </picture>
 
 "Save report" makes one HTML file. Every value is hidden until you tick its column. Table and column names stay visible, so read the preview first. The person you send it to sees something like this, here for the order in the demo:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.png">
-  <img src="docs/images/report-light.png" width="800" alt="A saved report of the demo order, with all values hidden.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/report-dark.png">
+  <img src="https://raw.githubusercontent.com/thatditsyboy/rowripple/main/docs/images/report-light.png" width="800" alt="A saved report of the demo order, with all values hidden.">
 </picture>
 
 ## What it can't see

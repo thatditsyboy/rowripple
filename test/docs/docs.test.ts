@@ -15,6 +15,8 @@ const read = (file: string): string => readFileSync(path.join(ROOT, file), 'utf8
 const README = read('README.md');
 const DOCUMENTS = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CHANGELOG.md', 'docs/json.md'];
 
+const PICTURES = 'https://raw.githubusercontent.com/thatditsyboy/rowripple/main/';
+
 /** The contents of every code block in one language. */
 const blocks = (text: string, language: string): string[] => [...text.matchAll(new RegExp(`^\`\`\`${language}\\n([^]*?)^\`\`\``, 'gm'))].map((m) => m[1]!.trim());
 
@@ -26,7 +28,11 @@ test('the README lists every limit in the words of the program', () => {
 test('every file that a document links to or shows exists', () => {
   for (const document of DOCUMENTS) {
     const targets = [...read(document).matchAll(/\]\(([^)#]+)\)|(?:src|srcset)="([^"]+)"/g)].map((m) => (m[1] ?? m[2])!);
-    for (const target of targets.filter((t) => !t.startsWith('https://'))) {
+    for (const address of targets) {
+      // The README shows its pictures by full address, because npm shows it too.
+      const isPicture = address.startsWith(PICTURES);
+      if (address.startsWith('https://') && !isPicture) continue;
+      const target = isPicture ? address.slice(PICTURES.length) : address;
       assert.ok(existsSync(path.join(ROOT, path.dirname(document), target)), `${document} names ${target}, which does not exist`);
     }
   }

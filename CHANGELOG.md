@@ -2,6 +2,10 @@
 
 Versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may change how a command works. The JSON format has [its own number](docs/json.md).
 
+## 0.1.1 (December 2026)
+
+- The README has a step by step guide, a moving demo and more pictures. The program itself is the same as 0.1.0.
+
 ## 0.1.0 (December 2026)
 
 First version.

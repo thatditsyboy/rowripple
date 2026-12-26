@@ -1,6 +1,6 @@
 {
   "name": "rowripple",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Click in an app. See which rows changed in its database.",
   "license": "MIT",
   "repository": {
