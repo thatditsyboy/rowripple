@@ -28,12 +28,15 @@ const LARGEST_FORM = 10_000;
 /** Room for a few thousand ticked columns. */
 const LARGEST_CHOICE = 100_000;
 
-/** Shows a session on a page that only this computer can open, and only with the secret in its address. */
-export async function startPage(session: Session): Promise<Page> {
+/**
+ * Shows a session on a page that only this computer can open, and only with the secret in its address.
+ * `database`: its name, for the user.
+ */
+export async function startPage(session: Session, database: string | null = null): Promise<Page> {
   const secret = randomBytes(24).toString('base64url');
   let host = '';
   let app: AppLink | null = null;
-  const current = (): PageData => pageData(session.state(), app);
+  const current = (): PageData => pageData(session.state(), app, database);
   const steps = new Map<string | undefined, (table: string) => Promise<unknown>>([
     ['check', session.checkNow], ['next', session.startNext],
     ['mute', (table) => session.mute(table, true)], ['unmute', (table) => session.mute(table, false)],

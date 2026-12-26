@@ -12,6 +12,8 @@ export interface AppLink { readonly name: string; readonly address: string }
 export interface PageData {
   readonly app: AppLink | null;
   readonly ready: boolean;
+  /** The name of the database, so that a wrong choice shows. */
+  readonly database: string | null;
   /** False while there is nothing to finish yet. */
   readonly canStartNext: boolean;
   /** The answer. Read out by screen readers whenever it changes, so it changes only when there is something to tell. */
@@ -96,30 +98,32 @@ const clock = (ms: number): string => new Date(ms).toLocaleTimeString('en-GB');
 const named = (t: TableRef): TableName => ({ id: tableId(t), name: t.schema === 'public' ? t.name : tableName(t) });
 const tablesIn = (changes: readonly Change[]): number => new Set(changes.map((c) => tableId(c.table))).size;
 
-export function pageData(state: SessionState, app: AppLink | null = null): PageData {
+export function pageData(state: SessionState, app: AppLink | null = null, database: string | null = null): PageData {
   const { phase, start, action, previous, error } = state;
   const isReady = phase === 'ready';
   // A reading failed, or its result could not be trusted. Then nothing may sound like "nothing changed".
   const noResult = isReady && action === null && error !== null;
   const newsAt = action?.newsAt ?? null;
   // Then "Ready" would promise something that can't happen.
+  const isAway = state.watching === 'lost' || state.watching === 'crowded';
   const isBlind = isReady && !noResult && (action ? action.result.checked.length === 0 && action.result.notChecked.length > 0 : start!.tables === 0 && start!.notChecked.length > 0);
   return {
     app,
+    database,
     ready: isReady,
     canStartNext: isReady && (action !== null || noResult),
     said: !isReady ? "Getting ready. Don't click in your app yet." : noResult ? 'There is no result to show.'
-      : isBlind ? 'Nothing could be checked.' : action !== null && newsAt !== null ? headline(action) : 'Ready. Click something in your app.',
+      : isBlind ? 'Nothing could be checked.' : action === null && isAway ? 'Not watching right now.' : action !== null && newsAt !== null ? headline(action) : 'Ready. Click something in your app.',
     saidAt: newsAt === null ? null : `Checked at ${clock(newsAt)}.`,
     activity: !isReady ? 'Reading the database, then watching it for a moment.' : [
-      state.reading ? 'Checking now.' : action !== null ? `Last checked at ${clock(action.result.to)}.` : noResult ? '' : 'No activity noticed yet.',
-      action === null ? `Watching ${count(start!.tables, 'table')}.` : '',
+      state.reading ? 'Checking now.' : action !== null ? `Last checked at ${clock(action.result.to)}.` : noResult || isAway ? '' : 'No activity noticed yet.',
+      action === null && !isAway ? `Watching ${count(start!.tables, 'table')}.` : '',
     ].filter(Boolean).join(' '),
-    next: !isReady ? 'This takes a few seconds. What you click now will not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
-      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : state.watching === 'lost' || state.watching === 'crowded' ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
+    next: !isReady ? 'This takes a few seconds. What you click now may not show.' : noResult ? 'Press "Check now" to try again, or "Start next action" to begin from here.'
+      : isBlind ? null : newsAt !== null ? BEFORE_NEXT : isAway ? null : state.watching === 'off' ? 'RowRipple can\'t notice activity here, so press "Check now" after your click.' : 'The rows it changes appear here by themselves, a moment after they are saved.',
     trouble: [
       state.watching === 'lost' ? 'RowRipple lost its connection to the database and keeps trying to get it back. Until then, new changes don\'t appear by themselves; "Check now" works as soon as the database does.' : '',
-      state.watching === 'crowded' ? 'The database has only one free connection left, so RowRipple leaves it to your app. It looks every 30 seconds whether there is room again, and then shows what changed meanwhile. Until then, "Check now" works only if you started RowRipple with --use-last-connection, and your app may be refused a connection while it reads.' : '',
+      state.watching === 'crowded' ? 'The database is about to run out of free connections, so RowRipple leaves the last one to your app. It looks every 30 seconds whether there is room again, and then shows what changed meanwhile. Until then, "Check now" may not work, unless you started RowRipple with --use-last-connection.' : '',
       error ?? '',
     ].filter(Boolean).join(' ') || null,
     notChecked: !isReady || noResult ? null : isBlind ? whyBlind(action?.result.notChecked ?? start!.notChecked) : action ? notCheckedLine(action.result.notChecked, 'Every table was checked.', 'not checked') : notCheckedLine(start!.notChecked, 'Every table can be checked.', 'can\'t be checked'),

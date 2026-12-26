@@ -134,6 +134,24 @@ test('nothing from a file can steer the terminal', (t) => {
 
 const sources = (folder: string): string[] => search(folder, {}).candidates.map((c) => c.source);
 
+test('the folders below are searched too, but not hidden ones', (t) => {
+  const folder = folderWith(t, { 'backend/.env': `DATABASE_URL=${url('a')}`, 'services/web/.env': `DATABASE_URL=${url('b')}`, 'apps/web/.env': `DATABASE_URL=${url('c')}`, '.cache/.env': `DATABASE_URL=${url('wrong')}` });
+  assert.deepEqual(sources(folder), ['apps/web/.env', 'services/web/.env', 'backend/.env']);
+});
+
+test('in a part of a repository without an address, it names the main folder', async (t) => {
+  const folder = folderWith(t, { '.git/HEAD': '', '.env': `DATABASE_URL=${url('main')}`, 'apps/web/package.json': '{}' });
+  const { database, screen } = await run(path.join(folder, 'apps/web'), ['']);
+  assert.equal(database, null);
+  assert.ok(screen.includes(`It is part of ${folder}. If the address is kept there, go there and try again.`), screen);
+});
+
+test('an unusable address in the main folder casts no doubt on that of an app', async (t) => {
+  const { database, screen } = await run(folderWith(t, { '.env': `DATABASE_URL=${url('main', 'db')}`, 'apps/web/.env': `DATABASE_URL=${url('web')}` }), ['']);
+  assert.equal(nameOf(database), 'web');
+  assert.match(screen, /"db", which probably works only inside Docker[^]*Found in apps\/web\/\.env: web .*\[Y\/n\]/);
+});
+
 test('apps and packages are searched, and links out of the folder are not followed', (t) => {
   const outside = folderWith(t, { '.env': `DATABASE_URL=${url('outside')}`, 'app/.env': `DATABASE_URL=${url('outside')}` });
   const folder = folderWith(t, {

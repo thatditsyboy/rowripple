@@ -191,7 +191,7 @@ export function pageHtml(data: PageData): string {
   const parts = partsOf(data);
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(data.said)} RowRipple</title><style>${STYLE}</style></head>
-<body><div class="bar"><div><b>RowRipple</b><p id="activity">${parts.activity}</p><div id="buttons">${parts.buttons}</div></div></div>
+<body><div class="bar"><div><b>RowRipple</b>${data.database === null ? '' : `<span id="database">${text(data.database)}</span>`}<p id="activity">${parts.activity}</p><div id="buttons">${parts.buttons}</div></div></div>
 <main><div id="trouble" role="alert">${parts.trouble}</div>
 <h1><span id="said" role="status">${parts.said}</span></h1>
 <div id="limits">${parts.limits}</div>

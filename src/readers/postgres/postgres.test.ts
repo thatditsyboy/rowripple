@@ -11,6 +11,7 @@ import { NoRoom, problems, tableName, type Change, type PostgresDatabase, type R
 import { connect, inReading } from './connection.ts';
 import { RowGuard } from './guard.ts';
 import { LIMITS, openPostgres } from './index.ts';
+import { FREE } from './courtesy.ts';
 import { test } from '../../../test/time-limit.ts';
 
 const SERVER = process.env['ROWRIPPLE_TEST_PG'];
@@ -424,6 +425,73 @@ withDatabase('it never has two connections, so an app near its limit can still c
   });
 });
 
+withDatabase('it counts the free connections of the whole server as Postgres does', '', async (db) => {
+  const ask = async (user: string): Promise<[number, number]> => {
+    const one = new pg.Client({ host: db.target.hosts[0]!, port: db.target.port, user, database: db.name, password: 'pw' });
+    await one.connect();
+    // In one query, because other tests connect and leave all the time.
+    const { rows: [n] } = await one.query(`SELECT ${FREE} AS ours, (SELECT setting::int FROM pg_settings WHERE name = 'max_connections')
+      - (SELECT sum(setting::int) FROM pg_settings WHERE name IN ('superuser_reserved_connections', 'reserved_connections'))
+      - (SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend') AS right`);
+    await one.end();
+    return [n.ours, Number(n.right)];
+  };
+  const [plain, boss] = [`${db.name}_plain`, `${db.name}_boss`];
+  await db.sql.query(`CREATE ROLE ${plain} LOGIN PASSWORD 'pw' IN ROLE pg_read_all_stats; CREATE ROLE ${boss} LOGIN SUPERUSER PASSWORD 'pw' CONNECTION LIMIT 1`);
+  try {
+    for (const user of [plain, boss]) { const [ours, right] = await ask(user); assert.equal(ours, right, user); }
+  } finally { await db.sql.query(`DROP ROLE ${plain}; DROP ROLE ${boss}`); }
+});
+
+withDatabase('waiting for a locked table, it still gives way', SOME, async (db) => {
+  await withLimit(db, 2, async ({ target, app, most }) => {
+    const reader = await openPostgres(target);
+    // Not on the test's own connection: in a transaction, it would remember who was connected.
+    const locker = new pg.Client({ host: db.target.hosts[0]!, port: db.target.port, user: db.target.user, database: db.name, password: db.target.password() });
+    await locker.connect();
+    await locker.query('BEGIN; LOCK TABLE t IN ACCESS EXCLUSIVE MODE');
+    const reading = assert.rejects(reader.read(), NoRoom);
+    while (await most() === 0) await sleep(1);
+    await app();
+    const began = performance.now();
+    await reading;
+    const took = performance.now() - began;
+    await locker.end();
+    assert.ok(took < 1000, `it kept the last connection for ${took} ms`);
+    await reader.close();
+  });
+});
+
+withDatabase('it stays connected only if many connections are free', SOME, async (db) => {
+  await withLimit(db, 20, async ({ target, app, most }) => {
+    const reader = await openPostgres(target);
+    const signal = await reader.openSignal();
+    const seen = await signal.look();
+    assert.equal(signal.pace, 1000);
+    await sleep(50);
+    assert.equal(await most(), 0);
+    // An app that opens its whole pool at once gets all of it.
+    const pool = await Promise.all(Array.from({ length: 20 }, app));
+    await pool[0]!.query('INSERT INTO t VALUES (0)');
+    await assert.rejects(signal.look(), NoRoom);
+    await Promise.all(pool.map((one) => one.end()));
+    await sleep(100);
+    const again = await reader.openSignal();
+    assert.notEqual(await again.look(), seen);
+    // More room: from the next look on it stays.
+    await db.sql.query(`ALTER ROLE ${db.name}_few CONNECTION LIMIT 60`);
+    await again.look();
+    assert.equal(again.pace, 0);
+    assert.equal(await most(), 1);
+    await db.sql.query(`ALTER ROLE ${db.name}_few CONNECTION LIMIT 20`);
+    await sleep(950);
+    await again.look();
+    await sleep(50);
+    assert.equal(await most(), 0);
+    await reader.close();
+  });
+});
+
 withDatabase('it leaves the last connection to the app, and takes it only if it was told to', SOME, async (db) => {
   await withLimit(db, 2, async ({ target, app, most }) => {
     const reader = await openPostgres(target);
@@ -437,7 +505,7 @@ withDatabase('it leaves the last connection to the app, and takes it only if it 
     assert.equal(await most(), 0);
     await assert.rejects(reader.openSignal(), NoRoom);
     await assert.rejects(reader.read(), NoRoom);
-    await assert.rejects(openPostgres(target), (e) => e instanceof NoRoom && /only one free connection left.*--use-last-connection/.test(e.message));
+    await assert.rejects(openPostgres(target), (e) => e instanceof NoRoom && /about to run out of free connections.*--use-last-connection/.test(e.message));
     assert.equal(await most(), 0);
     await app(); // now even the login is refused
     await assert.rejects(reader.openSignal(), NoRoom);
@@ -750,11 +818,14 @@ withDatabase('the app can drop its database during a long reading, also of a tab
 withDatabase("a reading holds no lock on Postgres's list of databases", MANY, async (db) => {
   await withSlowRows(300, async () => {
     const reading = readWith(db, {}, ['a_big']);
+    let isOver = false;
+    reading.catch(() => {}).finally(() => { isOver = true; });
     await sleep(1000);
-    const started = Date.now();
-    await db.sql.query("SET lock_timeout = '2s'; BEGIN; LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE; ROLLBACK; ALTER TABLE a_big ADD COLUMN stop int"); // the last step also ends the slow reading
-    assert.ok(Date.now() - started < 4000);
-    reading.catch(() => {});
+    const lock = () => db.sql.query("SET lock_timeout = '2s'; BEGIN; LOCK TABLE pg_catalog.pg_database IN ACCESS EXCLUSIVE MODE; ROLLBACK").then(() => true, () => db.sql.query('ROLLBACK').then(() => false));
+    // Another test may be creating a database just then, but not each time.
+    assert.ok(await lock() || await lock() || await lock());
+    assert.equal(isOver, false, 'the reading ended too soon to show anything');
+    await db.sql.query('ALTER TABLE a_big ADD COLUMN stop int'); // also ends the slow reading
   });
 });
 

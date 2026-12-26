@@ -2,7 +2,7 @@ import dns from 'node:dns/promises';
 import type { Database } from '../../core/result.ts';
 import { LOOPBACK, printable, readAddress } from './address.ts';
 import type { Env } from './env-file.ts';
-import { FILES } from './files.ts';
+import { FILES, PLACES, repositoryAround } from './files.ts';
 import { search, type Found } from './search.ts';
 import { terminal, type Terminal } from './terminal.ts';
 
@@ -21,10 +21,11 @@ const MOST_CHOICES = 9;
 
 export function decide({ candidates, copies, refused, unclear }: Found, interactive: boolean, folder: string): Next {
   const [first] = candidates;
+  const whole = first ? undefined : repositoryAround(folder);
   const shown = candidates.slice(0, MOST_CHOICES);
   const lines = (sentences: readonly string[]): string => sentences.slice(0, MOST_CHOICES).map((sentence) => `${sentence}\n`).join('');
   const notes = lines(first ? refused : [...refused, ...unclear]);
-  const nothing = refused.length > 0 && !first ? notes : `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (here, in apps/* and in packages/*).\nRowRipple looked in ${printable(folder)}. If that is not the app's folder, go there and try again.\n`;
+  const nothing = refused.length > 0 && !first ? notes : `${notes}No complete database address found in DATABASE_URL or in ${FILES.join(', ')} (${PLACES}).\nRowRipple looked in ${printable(folder)}. ${whole ? `It is part of ${printable(whole)}. If the address is kept there, go there and try again.` : "If that is not the app's folder, go there and try again."}\n`;
   if (!interactive) {
     const list = shown.map((c) => `Found in ${c.source}: ${c.label}.\n`).join('');
     return { kind: 'stop', message: `${first ? notes + list : nothing}RowRipple can't ask here, because there is no terminal. Say which database to read: ${USE_DB}\n` };

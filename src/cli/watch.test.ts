@@ -66,6 +66,35 @@ test('from the command to the changed row, then a clean stop', { skip }, async (
   } finally { await sql.end(); await admin.query(`DROP DATABASE ${name} WITH (FORCE)`); await admin.end(); }
 });
 
+test('--use-last-connection reaches the reader, in both ways to start', { skip }, async (t) => {
+  const user = `rowripple_last_${process.pid}`;
+  const admin = new pg.Client(SERVER);
+  await admin.connect();
+  await admin.query(`CREATE ROLE ${user} LOGIN PASSWORD 'pw' CONNECTION LIMIT 1`);
+  const url = new URL(SERVER!);
+  url.username = user;
+  url.password = 'pw';
+  const program = (...args: string[]) => {
+    const child = endsWith(t, spawn(process.execPath, [path.join(import.meta.dirname, 'main.ts'), ...args], OWN_CONSOLE));
+    let all = '';
+    for (const from of [child.stdout, child.stderr]) from.on('data', (d) => { all += d; if (/^Ready\./m.test(all)) child.kill('SIGKILL'); });
+    return new Promise<string>((resolve) => child.on('close', () => resolve(all)));
+  };
+  try {
+    for (const [before, after] of [[[], []], [['run'], ['--', process.execPath, '-e', '0']]] as const) {
+      assert.match(await program(...before, '--db', url.href, ...after), /about to run out of free connections/);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.match(await program(...before, '--use-last-connection', '--db', url.href, ...after), before.length ? /No changes in|no tables|Nothing could be checked/ : /^Ready\./m);
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  } finally {
+    await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '${user}'`);
+    await new Promise((r) => setTimeout(r, 200));
+    await admin.query(`DROP ROLE ${user}`);
+    await admin.end();
+  }
+});
+
 test('a SQLite file: the changed row shows by itself, and nothing stays beside the file', async (t) => {
   const folder = folderFor(t);
   const file = path.join(folder, 'shop.db');

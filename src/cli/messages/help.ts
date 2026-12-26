@@ -14,7 +14,7 @@ Press "Start next action" on the page before each new click.
 
   --db <address>   name it yourself: --db postgres://dev@localhost:5432/shop
   --table <name>   wait for this large table; others are skipped after 5 seconds
-  --version        show the version. For --json and --settle: run --help
+  More: --version, and --json, --settle, --use-last-connection (run --help)
 
 Good to know (all limits: npx rowripple limits):
 ${LIMITS.slice(0, IN_HELP).map(({ text }) => wrapped(text, '    ', '  - ')).join('\n')}

@@ -14,6 +14,8 @@ export interface LiveReader extends Reader { openSignal(): Promise<ActivitySigna
 export type Open = (database: Database) => Promise<Reader & { openSignal?(): Promise<ActivitySignal> }>;
 /** Thrown when a reader lacks an optional part. The case is then shown as skipped, with this reason. */
 export class NotOffered extends Error {}
+/** Thrown by a case about something that this version of the server doesn't have. */
+export class OlderServer extends NotOffered {}
 export type Comparer = (before: Reading, after: Reading) => { readonly changes: readonly Change[]; readonly notes: readonly string[] };
 
 /** Password of every test user. It must never appear in anything a reader says. */

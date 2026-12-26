@@ -102,6 +102,9 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   let starting: Reading;
   let log: ActionLog;
 
+  /** Nobody looked for a while, so the next reading can't say when a row arrived. */
+  let wasAway = false;
+
   /** Tables that were past a limit at the start of this action, and could be read when the user asked. */
   const readable = new Set<string>();
 
@@ -139,6 +142,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   const begin = (start: Reading): void => {
     starting = start;
     readable.clear();
+    wasAway = false;
     log = new ActionLog(start, (table) => background.has(table));
     set({ start: { at: start.at, tables: start.tables.length, notChecked: start.notChecked }, action: null });
   };
@@ -154,7 +158,9 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   };
   /** A result that can't be trusted is not shown, and neither is the one before it: it is out of date. */
   const add = (now: Reading, asked: boolean): Action | null => {
-    try { return explain(log.add(now, asked), starting, state.muted, readable); } catch (e) {
+    const isLate = wasAway;
+    wasAway = false;
+    try { return explain(log.add(now, asked, isLate), starting, state.muted, readable); } catch (e) {
       set({ error: (e as Error).message });
       return null;
     }
@@ -177,9 +183,16 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   const getReady = async (): Promise<void> => {
     if (reader.openSignal) {
       await followSignal(() => reader.openSignal!(), {
+        // A reading can find no room although the signal never failed. Then what it was for is still to be read.
+        looked: () => {
+          if (state.watching === 'signal') return;
+          lastMove = performance.now();
+          firstMove ??= lastMove;
+          set({ watching: 'signal' });
+        },
         moved: () => { lastMove = performance.now(); firstMove ??= lastMove; },
-        lost: () => { if (state.watching !== 'lost') set({ watching: 'lost' }); },
-        crowded: () => { if (state.watching !== 'crowded') set({ watching: 'crowded' }); },
+        lost: () => { wasAway = true; if (state.watching !== 'lost') set({ watching: 'lost' }); },
+        crowded: () => { wasAway = true; if (state.watching !== 'crowded') set({ watching: 'crowded' }); },
         found: () => set({ watching: 'signal' }),
       }, timing, sleep, stop.signal);
     }
@@ -220,6 +233,9 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
   // Ends when the session is closed, or if getting ready failed, which the owner sees through `ready`.
   ready.then(keepReading).catch(() => {});
 
+  /** Without room, `crowded` says why nothing was read, but not what became of the user's wish. */
+  const sayWhy = (error: string) => (e: unknown): never => { if (e instanceof NoRoom) set({ error }); throw e; };
+
   const find = (id: string): TableRef | undefined => {
     const result = state.action?.result;
     return [...starting.tables, ...starting.notChecked, ...(result?.checked ?? []), ...(result?.notChecked ?? [])].map((x) => x.table).find((table) => tableId(table) === id);
@@ -232,7 +248,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
     checkNow: () => inTurn(() => check(true)),
     startNext: () => inTurn(async () => {
       // One reading closes this action and opens the next, so no change can fall in between.
-      const closing = await read(true);
+      const closing = await read(true).catch(sayWhy('The new action did not start. Press "Start next action" again when there is room.'));
       const previous = add(closing, true);
       // From here on, an error of the closing result is about the finished action, not about the new one.
       set({ previous, previousError: previous === null ? state.error : null, error: null });
@@ -245,7 +261,7 @@ export function startSession(reader: Reader, timing: typeof TIMING = TIMING, pat
       if (!found) return false;
       const others = state.muted.filter((t) => tableId(t) !== id);
       set({ muted: on ? [...others, found] : others });
-      await check(false);
+      await check(false).catch(sayWhy('Your choice about this table counts from the next reading on.'));
       return true;
     }),
     treatAsNormal: (id) => inTurn(async () => {

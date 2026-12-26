@@ -11,7 +11,7 @@ const find = (name: string, ...files: string[]) => startOfScript(name, ['test'],
 
 test('a script is found as Windows does, and started through cmd.exe', () => {
   const npm = 'C:\\Program Files\\nodejs\\npm.cmd';
-  assert.deepEqual(find('npm', npm), { file: 'C:\\Windows\\cmd.exe', args: ['/d', '/s', '/c', '"C:\\Program^ Files\\nodejs\\npm.CMD ^^^"test^^^""'], verbatim: true });
+  assert.deepEqual(find('npm', npm), { file: 'C:\\Windows\\cmd.exe', args: ['/d', '/s', '/c', '"C:\\Program^ Files\\nodejs\\npm.CMD test"'], verbatim: true });
   assert.ok(find('npm.cmd', npm));
   assert.ok(find('.\\go', '.\\go.cmd') && find('./sub/go.bat', 'sub\\go.bat'));
 });
@@ -20,6 +20,15 @@ test('programs, unknown names and scripts in the current folder are left alone',
   assert.equal(find('node', 'C:\\tools\\node.exe', 'C:\\tools\\node.cmd'), null);
   assert.equal(find('nothing'), null);
   assert.equal(find('npm', 'npm.cmd', 'relative\\npm.cmd'), null);
+});
+
+test('a script that would read dangerous arguments more than twice does not get them', () => {
+  const start = (text: string | null, arg: string) => startOfScript('go', [arg], env, (f) => f === 'C:\\tools\\go.CMD', () => text);
+  for (const text of ['set ARGS=%*\njava %ARGS%', '@call other.cmd %*', 'SET "A=%~1"', null]) {
+    assert.throws(() => start(text, 'a"&calc&"b'), /could run part of them as a command/, String(text));
+    assert.ok(start(text, 'two words') && start(text, 'a&b'));
+  }
+  for (const text of ['"%NODE_EXE%" "%NPM_CLI_JS%" %*', 'SET "NODE_EXE=%~dp0\\node.exe"\n"%_prog%" %*']) assert.ok(start(text, 'a"&calc&"b'));
 });
 
 test('a script in this folder stays one, and a line break is refused', () => {
@@ -31,7 +40,7 @@ test('a script in this folder stays one, and a line break is refused', () => {
 test('every argument arrives as it was written', { skip: process.platform !== 'win32' && 'only Windows has cmd.exe' }, () => {
   const folder = mkdtempSync(path.join(os.tmpdir(), 'windows test & '));
   // With only one round of escaping, the ones with a quote and an & start a second command.
-  const args = ['a"&echo hacked&"b', 'say "x|y"', 'plain', 'two words', '', 'a"b', 'end\\', 'c:\\x\\"y"', '100%', '%PATH%', 'a&echo hacked', 'x|y>z<w', '^', '!wow!', '(a)', "it's", 'é'];
+  const args = ['a"&echo hacked&"b', 'say "x|y"', '%PATH:a=b%', '%USERNAME:a=b%', '%OS%', 'a=b,c;d', 'plain', 'two words', '', 'a"b', 'end\\', 'c:\\x\\"y"', '100%', '%PATH%', 'a&echo hacked', 'x|y>z<w', '^', '!wow!', '(a)', "it's", 'é'];
   try {
     const shims = path.join(folder, 'node_modules', '.bin');
     mkdirSync(shims, { recursive: true });
@@ -51,6 +60,10 @@ test('every argument arrives as it was written', { skip: process.platform !== 'w
     const copy = startOfScript(path.join(folder, 'npm'), args)!;
     const said = spawnSync(copy.file, [...copy.args], { windowsVerbatimArguments: true, encoding: 'utf8' });
     assert.deepEqual(JSON.parse(said.stdout || JSON.stringify(said.stderr)), args);
+    // An ordinary script that compares its first argument.
+    writeFileSync(path.join(folder, 'build.cmd'), '@if "%~1"=="test" (echo same) else (echo other)\r\n');
+    const build = startOfScript(path.join(folder, 'build'), ['test'])!;
+    assert.match(spawnSync(build.file, [...build.args], { windowsVerbatimArguments: true, encoding: 'utf8' }).stdout, /^same/);
     const npm = startOfScript('npm', ['--version'])!;
     assert.match(spawnSync(npm.file, [...npm.args], { windowsVerbatimArguments: true, encoding: 'utf8' }).stdout, /^\d+\./);
   } finally { rmSync(folder, { recursive: true, force: true }); }

@@ -38,18 +38,19 @@ export class ActionLog {
     this.#isBackground = isBackground;
   }
 
-  /** Throws if the result can't be trusted. */
-  add(now: Reading, asked: boolean): Action {
+  /** Throws if the result can't be trusted. `isLate`: nobody looked for a while, so new rows may have come long before. */
+  add(now: Reading, asked: boolean, isLate = false): Action {
     const result = trusted(this.#start, now);
     const seen = new Map<string, number>();
     for (const change of result.changes) seen.set(contents(change), (seen.get(contents(change)) ?? 0) + 1);
     // Different contents, or a change that was undone, means that something happened in the table.
     const stirred = new Set([...result.changes, ...this.#result?.changes ?? []]
       .filter((c) => seen.get(contents(c)) !== this.#seen.get(contents(c))).map((c) => tableId(c.table)));
+    const seenAt = isLate ? this.#seenAt.reduce((a, b) => Math.min(a, b), now.at) : now.at;
     this.#seenAt = numbered(result.changes).map(({ id, nth }) => {
       const times = this.#firstSeen.get(id) ?? [];
       this.#firstSeen.set(id, times);
-      return (times[nth] ??= now.at);
+      return (times[nth] ??= seenAt);
     });
     if (asked || [...stirred].some((table) => !this.#isBackground(table) || !this.#stirs.has(table))) this.#newsAt = now.at;
     for (const table of stirred) this.#stirs.set(table, (this.#stirs.get(table) ?? 0) + 1);

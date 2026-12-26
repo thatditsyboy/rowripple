@@ -7,6 +7,6 @@ const TRIES = 5;
 export async function readWithRoom(reader: Reader, options: ReadOptions, between = 1000, stop?: AbortSignal): Promise<Reading> {
   for (let tries = 1; ; tries++) {
     try { return await reader.read(options); } catch (e) { if (!(e instanceof NoRoom) || tries === TRIES) throw e; }
-    await wait(between, undefined, { signal: stop });
+    await wait(between, undefined, stop && { signal: stop });
   }
 }

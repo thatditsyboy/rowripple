@@ -29,8 +29,8 @@ export class Clock {
     return { at: this.#readingEnds, late: new Obstacle('too-slow', `the ${reading / 1000} seconds for one reading ran out before it was read to its end`) };
   }
 
-  /** How long to wait for a lock. All waits of a reading share one limit, so many locked tables can't add up. */
-  lockWait(): number { return Math.max(100, this.#limits.locks - this.#waited); }
+  /** How much longer to wait for locks. All waits of a reading share one limit, so many locked tables can't add up. */
+  lockWait(): number { return this.#limits.locks - this.#waited; }
   waitedForLock(ms: number): void { this.#waited += ms; }
 }
 
@@ -67,6 +67,9 @@ const LARGEST_ROW = 50_000_000;
 /** Milliseconds. The clean-up after a table runs under the same limit as its last rows, so it must not be tiny. */
 const SHORTEST_TIMEOUT = 1000;
 const MOST_CLEANUPS = 10;
+/** Milliseconds for one try. Every table gets one, also when the shared limit is used up. */
+const SHORTEST_LOCK_WAIT = 100;
+const LONGEST_LOCK_WAIT = 250;
 /** Postgres's number for the type boolean, also sent for a domain over it. */
 const BOOLEAN = 16;
 /** Keeps each value as the text Postgres sent, except that a lone `t` or `f` would puzzle people. */
@@ -82,7 +85,14 @@ export async function readRows(client: LocalClient, source: Source, room: Room, 
   await client.query('SAVEPOINT one_table');
   try {
     await courtesy.check([]);
-    await openCursor(client, source, clock);
+    for (;;) {
+      try { await openCursor(client, source, clock); break; } catch (e) {
+        if (codeOf(e) !== '55P03' || clock.lockWait() <= 0) throw e;
+      }
+      // Between two short waits, somebody may need our connection or our database.
+      await client.query('ROLLBACK TO SAVEPOINT one_table');
+      await courtesy.check([]);
+    }
     ends = clock.tableEnds(hasTimeLimit);
     // Batches grow or shrink with the width of the rows, so that no single answer gets huge.
     for (let batch = FIRST_BATCH; ;) {
@@ -155,7 +165,7 @@ async function openCursor(client: pg.Client, { table, columns, partitioned }: So
   // ONLY: with old-style inheritance, each child table is read under its own name.
   const began = performance.now();
   try {
-    await client.query(`SET LOCAL lock_timeout = ${Math.ceil(clock.lockWait())}`);
+    await client.query(`SET LOCAL lock_timeout = ${Math.ceil(Math.max(SHORTEST_LOCK_WAIT, Math.min(LONGEST_LOCK_WAIT, clock.lockWait())))}`);
     await client.query(`DECLARE rowripple_rows NO SCROLL CURSOR FOR SELECT ${list} FROM ${partitioned ? '' : 'ONLY '}${quote(table.schema!)}.${quote(table.name)} AS t`);
   } finally { clock.waitedForLock(performance.now() - began); }
 }

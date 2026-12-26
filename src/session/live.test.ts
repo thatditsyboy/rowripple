@@ -215,7 +215,10 @@ live('a server that stops answering counts as lost', T, async ({ app, admin, nam
 });
 
 live('the watching connection only looks', T, async ({ admin, name, session }) => {
-  const { rows: [me] } = await admin.query("SELECT state, query, backend_xid, backend_xmin FROM pg_stat_activity WHERE datname = $1 AND application_name = 'rowripple'", [name]);
+  const ask = async () => (await admin.query("SELECT state, query, backend_xid, backend_xmin FROM pg_stat_activity WHERE datname = $1 AND application_name = 'rowripple'", [name])).rows[0];
+  // Right after a reading, its last query is still the one that is remembered.
+  let me = await ask();
+  for (let i = 0; i < 50 && (me?.state !== 'idle' || /COMMIT$/.test(me.query)); i++) { await sleep(50); me = await ask(); }
   assert.deepEqual([me.state, me.backend_xid, me.backend_xmin], ['idle', null, null]);
   assert.match(me.query, /pg_current_snapshot|pg_locks/);
   session.close();

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { limited } from './deadline.ts';
-import { CASE_LIMIT, limits, runCase, type Case, type Db, type Open } from './harness.ts';
+import { CASE_LIMIT, limits, OlderServer, runCase, type Case, type Db, type Open } from './harness.ts';
 import { plainCompare } from './plain-compare.ts';
 import { freshPostgres, NO_SERVER, SERVER } from './postgres-db.ts';
 import { openSimplePostgres } from './simple-postgres.ts';
@@ -17,14 +17,15 @@ limits.read = 6_000;
 const comparers = new Map([['the test comparer', plainCompare]]);
 
 function selfCheck<D extends Db>(label: string, skip: string | false, fresh: () => Promise<D>, suite: Case<D>[], open: Open, wrong: Wrong[]): void {
-  for (const c of suite) test(`${label}: a right reader passes: ${c.name}`, { skip }, () => limited(c.name, CASE_LIMIT, () => runCase(fresh, c, open, comparers)));
+  for (const c of suite) test(`${label}: a right reader passes: ${c.name}`, { skip }, (t) => limited(c.name, CASE_LIMIT, () => runCase(fresh, c, open, comparers)).catch((e: unknown) => { if (e instanceof OlderServer) t.skip(e.message); else throw e; }));
 
   for (const w of wrong) {
-    test(`${label}: caught: a reader that ${w.does}`, { skip }, () => limited(w.does, 2 * CASE_LIMIT, async () => {
+    test(`${label}: caught: a reader that ${w.does}`, { skip }, (t) => limited(w.does, 2 * CASE_LIMIT, async () => {
       for (const [name, message] of Object.entries(w.caughtBy)) {
         const c = suite.find((x) => x.name === name);
         assert.ok(c, `there is no case called "${name}"`);
         const failure = await runCase(fresh, c, w.wrap?.(open) ?? open, w.compare ? new Map([['a wrong comparison', w.compare]]) : comparers).then(() => undefined, (error: Error) => error);
+        if (failure instanceof OlderServer) { t.skip(failure.message); continue; }
         assert.ok(failure, `"${name}" did not notice it`);
         assert.match(failure.message, message, `"${name}" failed for another reason`);
       }

@@ -396,6 +396,55 @@ test('an app that takes the last connection while it gets ready does not end it;
   assert.equal(told.db.reads, 1);
 });
 
+test('a refused reading does not end the watching if the signal never failed', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await s.ready;
+  let refuse = true;
+  const { read } = reader;
+  reader.read = async (options) => { if (refuse) throw new NoRoom('no room'); return read(options); };
+  await assert.rejects(s.checkNow(), NoRoom);
+  refuse = false;
+  db.save('orders', '2');
+  await until('the row', () => ids(s)?.length === 1);
+  assert.equal(s.state().watching, 'signal');
+});
+
+test('a row first seen after nobody looked is not called late', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await s.ready;
+  db.save('orders', '2');
+  await until('the first row', () => ids(s)?.length === 1);
+  db.crowded = true;
+  await until('crowded', () => s.state().watching === 'crowded');
+  db.save('orders', '3');
+  await sleep(100);
+  db.crowded = false;
+  await until('both rows', () => ids(s)?.length === 2);
+  assert.deepEqual(s.state().action!.later, [null, null]);
+  await sleep(100);
+  db.save('orders', '4');
+  await until('three rows', () => ids(s)?.length === 3);
+  assert.ok(s.state().action!.later[2]! >= 100);
+});
+
+test('without room, a new action or a muted table that did not work is said', async () => {
+  const { db, reader } = fake();
+  const s = begin(reader);
+  await s.ready;
+  db.save('orders', '2');
+  await until('the row', () => ids(s)?.length === 1);
+  db.crowded = true;
+  await assert.rejects(s.startNext(), NoRoom);
+  assert.match(s.state().error!, /new action did not start/);
+  assert.deepEqual([ids(s), s.state().previous], [['2'], null]);
+  await assert.rejects(s.mute(tableId(table('orders')), true), NoRoom);
+  assert.match(s.state().error!, /counts from the next reading on/);
+  db.crowded = false;
+  await until('watching', () => s.state().watching === 'signal' && s.state().error === null);
+});
+
 test('a lost signal is said, and what was saved meanwhile shows once it is back', async () => {
   const { db, reader } = fake();
   const s = begin(reader);

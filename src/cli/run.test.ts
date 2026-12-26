@@ -11,6 +11,7 @@ import { endsWith, folderFor } from '../../test/leftovers.ts';
 const HARNESS = `
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 const { run } = await import(process.argv[1]);
+const { NoRoom } = await import(new URL('../core/result.ts', process.argv[1]));
 const file = process.argv[2];
 let reads = 0;
 const fake = {
@@ -20,6 +21,7 @@ const fake = {
       reads++;
       if (existsSync(file + '.options')) appendFileSync(file + '.options', JSON.stringify(options.noTimeLimit) + '\\n');
       if (existsSync(file + '.hang' + reads)) await new Promise((resolve) => setTimeout(resolve, 60_000));
+      if (existsSync(file + '.full' + reads)) throw new NoRoom('No room.');
       if (existsSync(file + '.fail' + reads)) throw new Error('The database went away.');
       const rows = readFileSync(file, 'utf8').split('\\n').filter(Boolean).map((line) => [line]);
       return { database: 'sqlite', at: Date.now(), tables: [{ table: { schema: null, name: 'lines' }, columns: ['text'], key: ['text'], rows }], notChecked: [], links: [], views: [], notes: [] };
@@ -270,11 +272,38 @@ test('a command that ignores Ctrl+C is ended by the third', unix, async (t) => {
   const pid = Number(running.out());
   running.child.kill('SIGINT');
   await until(() => running.out().includes('no'));
+  // At once: npx passes one press on like this, and it must not count as the second.
+  running.child.kill('SIGINT');
+  await new Promise((r) => setTimeout(r, 400));
+  assert.doesNotMatch(running.err(), /once more/);
   running.child.kill('SIGINT');
   await until(() => running.err().includes('once more to end it by force'));
+  await new Promise((r) => setTimeout(r, 400));
   running.child.kill('SIGINT');
   assert.equal((await running.ended).code, 137);
   assert.equal(isRunning(pid), false);
+});
+
+test('without room it waits a moment, and --settle never costs the first result', limit, async (t) => {
+  const db = database(t);
+  writeFileSync(`${db}.full2`, '');
+  assert.match((await finish(t, db, js(adds(db, 'second')))).err, /1 row changed/);
+  const other = database(t);
+  for (let n = 3; n <= 7; n++) writeFileSync(`${other}.full${n}`, '');
+  const { code, err } = await finish(t, other, ['--settle', '0.1', ...js(adds(other, 'second'))]);
+  assert.equal(code, 0);
+  assert.match(err, /no connection to spare for the reading after --settle[^]*1 row changed/);
+});
+
+test('Ctrl+C during --settle ends it at once', unix, async (t) => {
+  const db = database(t);
+  const running = begin(t, db, ['--settle', '20', ...js(`${adds(db, 'second')} console.log('done')`)]);
+  await until(() => running.out().includes('done'));
+  await new Promise((r) => setTimeout(r, 700));
+  const pressed = Date.now();
+  running.child.kill('SIGINT');
+  await running.ended;
+  assert.ok(Date.now() - pressed < 5000, 'it waited for --settle');
 });
 
 test('Ctrl+C during our own reading stops at once', keys, async (t) => {

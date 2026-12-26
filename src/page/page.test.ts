@@ -21,7 +21,7 @@ const show = (result: Partial<Result>, more: Partial<Action> = {}): string => pa
 
 test('before a reading it never claims that nothing changed', () => {
   const early = page({ phase: 'getting-ready', start: null });
-  assert.match(early, /Getting ready\. Don&#39;t click in your app yet\.[^]*What you click now will not show/); assert.doesNotMatch(early, /<button/);
+  assert.match(early, /Getting ready\. Don&#39;t click in your app yet\.[^]*What you click now may not show/); assert.doesNotMatch(early, /<button/);
   for (const html of [early, page({}), page({ watching: 'off' }), page({ watching: 'lost' })]) assert.doesNotMatch(html, /No changes|nothing/i);
   assert.match(page({}), /Ready\. Click something in your app\./);
   for (const part of ['No activity noticed yet. Watching 4 tables.', '1 table can&#39;t be checked: payouts.', 'appear here by themselves']) assert.ok(page({}).includes(part), part);
@@ -98,7 +98,16 @@ test('while the connection is lost it does not promise that rows appear by thems
   assert.match(page({}), /appear here by themselves/);
   assert.doesNotMatch(page({ watching: 'lost' }), /appear here by themselves/);
   assert.doesNotMatch(page({ watching: 'crowded' }), /appear here by themselves/);
-  assert.match(page({ watching: 'crowded' }), /only one free connection left[^]*Check now&#34; works only if you started/);
+  assert.match(page({ watching: 'crowded' }), /about to run out of free connections[^]*Check now&#34; may not work, unless you started/);
+  for (const watching of ['lost', 'crowded'] as const) {
+    assert.match(page({ watching }), /Not watching right now\./);
+    assert.doesNotMatch(page({ watching }), /Ready\.|No activity|Watching 4/);
+  }
+});
+
+test('the page names the database, as text', () => {
+  assert.doesNotMatch(page({}), /id="database"/);
+  assert.match(pageHtml(pageData(state, null, 'shop<b>')), /<span id="database"><bdi>shop&#60;b&#62;<\/bdi>/);
 });
 
 test('late rows say so; tables that were already changing are counted apart and folded', () => {

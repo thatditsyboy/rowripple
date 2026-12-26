@@ -9,7 +9,8 @@ export type PgCase = Case<PgDb>;
 const inSchema = (schema: string, name: string): TableRef => ({ schema, name });
 
 /** Type, value before, value after, and their exact text where no display setting affects it. */
-const TYPES: [type: string, before: string, after: string, text?: [string, string]][] = [
+type Kind = [type: string, before: string, after: string, text?: [string, string]];
+const TYPES: Kind[] = [
   ['numeric', '1.10', '1.100', ['1.10', '1.100']],
   ['numeric(40, 10)', '123456789012345678901234567890.0000000001', '123456789012345678901234567890.0000000002', ['123456789012345678901234567890.0000000001', '123456789012345678901234567890.0000000002']],
   ['numeric', 'NaN', 'Infinity', ['NaN', 'Infinity']],
@@ -90,9 +91,15 @@ export const during = (name: string, changeOf: (table: string) => string, rowsNe
   },
 });
 
+/** Postgres 14 is the first in which a numeric can be infinite. */
+async function typesFor(db: PgDb): Promise<Kind[]> {
+  const [{ server_version_num: version } = {}] = await db.query('SHOW server_version_num');
+  return TYPES.map((kind) => (Number(version) < 140000 && kind[0] === 'numeric' && kind[2] === 'Infinity' ? ['numeric', 'NaN', '0', ['NaN', '0']] : kind));
+}
+
 /** One row holding every type, with the values from `TYPES` before or after their change. */
 export async function fillKinds(db: PgDb, which: 'before' | 'after'): Promise<void> {
-  const sql = TYPES.map(([, before, after]) => `'${(which === 'before' ? before : after).replaceAll("'", "''")}'`);
+  const sql = (await typesFor(db)).map(([, before, after]) => `'${(which === 'before' ? before : after).replaceAll("'", "''")}'`);
   await db.run(which === 'after' ? `UPDATE kinds SET ${sql.map((v, i) => `c${i} = ${v}`).join(', ')}`
     : `CREATE TYPE mood AS ENUM ('ok', 'O K'); CREATE TYPE pair AS (n integer, s text); CREATE DOMAIN price AS numeric(10, 2) CHECK (VALUE > 0);
       CREATE TABLE kinds (id integer PRIMARY KEY, ${TYPES.map(([type], i) => `c${i} ${type}`).join(', ')}); INSERT INTO kinds VALUES (1, ${sql.join(', ')})`);
@@ -139,7 +146,7 @@ export const postgresCases: PgCase[] = [
       const readings = [await look(t.db, reader)];
       await fillKinds(t.db, 'after');
       readings.push(await look(t.db, reader));
-      for (const [i, [type, before, after, text]] of TYPES.entries()) {
+      for (const [i, [type, before, after, text]] of (await typesFor(t.db)).entries()) {
         const got = readings.map((r) => rowsOf(t.db, r, 'kinds')[0]![i + 1]!);
         assert.notEqual(got[0], got[1], `the change from ${before} to ${after} (${type}) can't be seen`);
         if (text) assert.deepEqual(got, text, `wrong text for ${type}`);

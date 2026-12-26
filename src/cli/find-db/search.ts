@@ -104,9 +104,13 @@ function choose(seen: readonly Seen[], unclear: readonly string[], folder: strin
   return { candidates, copies, refused: sentences(refused.filter((one) => !one.isFile)), unclear: [...sentences(refused.filter((one) => one.isFile)), ...unclear] };
 }
 
+/** The folder in a source such as "apps/web/.env, SHADOW_URL". A variable belongs to the folder RowRipple was started in. */
+const placeOf = (source: string): string => source.split(', ')[0]!.split('/').slice(0, -1).join('/');
+
 function doubtAbout(database: Database, source: string, rank: number, before: Seen | undefined, folder: string): string | undefined {
   if (rank >= 10) return `The name in "${source}" marks a test, shadow or replica copy, so this is probably not the app's main database.`;
-  if (before) return `${before.source} comes first for the app but can't be used, so this is probably not the app's main database.`;
+  // Another app of the same repository has its own files, and the sentence about the unusable address stands above.
+  if (before && placeOf(before.source) === placeOf(source)) return `${before.source} comes first for the app but can't be used, so this is probably not the app's main database.`;
   if (database.kind === 'sqlite' && isOutside(folder, database.file)) return 'This file is outside the folder you started RowRipple in, so it may not belong to this app.';
   return undefined;
 }

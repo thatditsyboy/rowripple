@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import { getHeapStatistics } from 'node:v8';
 import { NoRoom, tableId, type ActivitySignal, type NotChecked, type PostgresDatabase, type Reader, type Reading, type ReadOptions, type TableRows } from '../../core/result.ts';
 import { readCatalog, type Source } from './catalog.ts';
@@ -5,7 +6,7 @@ import { codeOf, connect, connectToFirst, inReading, type LocalClient } from './
 import { Courtesy, GaveWay } from './courtesy.ts';
 import { Obstacle, ReadAgain } from './obstacle.ts';
 import { Clock, readRows, Room, sizeOnDisk, type Limits } from './rows.ts';
-import { lookOn, mayStay, visits } from './signal.ts';
+import { BETWEEN_VISITS, lookOn, mayStay, ROOMY, visits } from './signal.ts';
 
 /**
  * On a busy laptop, a million rows of ordinary width take 1 to 2 seconds, and more than 3 on an overloaded one.
@@ -19,21 +20,19 @@ const POOLED = 'This address belongs to a connection pooler. If the pooler has f
  * Connects once at the start, so that a mistake shows before the first reading.
  *
  * RowRipple never has two connections at a time, because the app may need the second one. While a signal is
- * open, readings use its connection. Without one, each reading has its own: an idle connection that nobody
+ * open, readings use its connection. While few are free, the signal has one only for each look. Without one, each reading has its own: an idle connection that nobody
  * looks after would stop the app from recreating its database.
  *
  * It never reads on the last free connection either, and fails with `NoRoom` instead. With `mayTakeLast`,
  * it does so only for as long as a reading takes: the signal never keeps the last one.
  */
 export async function openPostgres(database: PostgresDatabase, limits: Limits = LIMITS, mayTakeLast = false): Promise<Reader & { openSignal(): Promise<ActivitySignal> }> {
-  const { client: first, host } = await connectToFirst(database);
-  const { isPooled } = first;
+  const { host, isPooled } = await firstVisit(database, mayTakeLast);
   const sparesLast = !mayTakeLast && !isPooled;
-  try { await mayStay(first, sparesLast); } catch (e) { if (e instanceof NoRoom) throw e; } finally { await first.end().catch(() => {}); }
   const open = new Set<LocalClient>();
   let closed = false;
   /** The connection of the signal, if one is open, and how to look on it. */
-  let kept: { readonly client: LocalClient; look(): Promise<string>; gone: Error } | null = null;
+  let kept: (ReturnType<typeof lookOn> & { readonly client: LocalClient; gone: Error }) | null = null;
 
   let queue: Promise<unknown> = Promise.resolve();
   let isReading = false;
@@ -93,18 +92,24 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
     }),
     openSignal: () => inTurn(async () => {
       if (isPooled) return visits((use) => inTurn(() => borrow(use)));
-      const client = await connectOnce();
-      const mine = { client, look: lookOn(client), gone: new Error('the connection is gone') };
-      kept = mine;
-      const leave = (): void => { if (kept === mine) kept = null; client.connection.stream.destroy(); };
-      let last: string;
-      try { last = await mine.look(); } catch (e) { leave(); throw e; }
+      let mine: NonNullable<typeof kept> | null = null;
+      let last = '';
+      const leave = (): void => { if (mine && kept === mine) kept = null; mine?.client.connection.stream.destroy(); mine = null; };
+      const look = async (): Promise<string> => {
+        if (mine && kept !== mine) throw mine.gone;
+        if (!mine) {
+          const client = await connectOnce();
+          mine = kept = { client, ...lookOn(client), gone: new Error('the connection is gone') };
+        }
+        try { last = await mine.look(); } catch (e) { leave(); throw e; }
+        if (mine.free() < ROOMY) { const { client } = mine; mine = kept = null; await client.end().catch(() => {}); }
+        return last;
+      };
+      await look();
       return {
+        get pace() { return mine ? 0 : BETWEEN_VISITS; },
         // During a reading there is nothing to ask: what is saved meanwhile shows in the first look after it.
-        look: async () => (isReading ? last : inTurn(async () => {
-          if (kept !== mine) throw mine.gone;
-          return (last = await mine.look());
-        })),
+        look: async () => (isReading ? last : inTurn(look)),
         async close() { leave(); },
       };
     }),
@@ -115,6 +120,19 @@ export async function openPostgres(database: PostgresDatabase, limits: Limits = 
     },
   };
 }
+
+/** Fails if there is no room, but looks twice: many apps use one more connection only for a moment. */
+async function firstVisit(database: PostgresDatabase, mayTakeLast: boolean): Promise<{ host: string; isPooled: boolean }> {
+  for (let isSecond = false; ; isSecond = true) {
+    try {
+      const { client, host } = await connectToFirst(database);
+      try { await mayStay(client, !mayTakeLast && !client.isPooled); } catch (e) { if (e instanceof NoRoom) throw e; } finally { await client.end().catch(() => {}); }
+      return { host, isPooled: client.isPooled };
+    } catch (e) { if (!(e instanceof NoRoom) || isSecond) throw e; }
+    await wait(SECOND_VISIT);
+  }
+}
+const SECOND_VISIT = 500;
 
 function whyStopped(e: unknown): string {
   if (e instanceof GaveWay) return e.message;

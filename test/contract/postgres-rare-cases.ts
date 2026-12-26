@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import pg from 'pg';
 import type { PostgresDatabase, TableRef } from '../../src/core/result.ts';
-import { added, assertChanges, assertNotChecked, look, observe, PASSWORD, read, rowsOf, sleep, within, type LiveReader, type Trial } from './harness.ts';
+import { added, assertChanges, assertNotChecked, look, observe, OlderServer, PASSWORD, read, rowsOf, sleep, within, type LiveReader, type Trial } from './harness.ts';
 import { startPooler } from './pooler.ts';
 import { APP, type PgDb } from './postgres-db.ts';
 import { during, duringRead, fillKinds, survivesCrash, THREE_TABLES, type PgCase } from './postgres-cases.ts';
@@ -122,7 +122,7 @@ export const postgresRareCases: PgCase[] = [
   {
     name: 'a trigger that runs at each login is mentioned in a note, only while it is on',
     async run(t) {
-      if (await serverVersion(t) < 170000) return; // Postgres 17 is the first with such triggers
+      if (await serverVersion(t) < 170000) throw new OlderServer('Postgres 17 is the first with such triggers');
       const mentions = (notes: readonly string[]): boolean => notes.some((n) => /log.?in|connect/i.test(n) && /trigger/i.test(n));
       await t.db.run(event);
       const { notes } = await read(await t.open());

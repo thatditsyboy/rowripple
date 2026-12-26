@@ -1,9 +1,11 @@
+import path from 'node:path';
 import type { Database } from '../core/result.ts';
 import { startPage, type Page } from '../page/index.ts';
 import { openPostgres } from '../readers/postgres/index.ts';
 import { openSqlite } from '../readers/sqlite/index.ts';
 import { startSession, TIMING } from '../session/index.ts';
 import { openBrowser } from './browser.ts';
+import { printable } from './find-db/address.ts';
 import { whenStopped } from './stop.ts';
 
 /**
@@ -17,7 +19,7 @@ export async function watch(database: Database, patientWith: readonly string[] =
   let page: Page | undefined;
   let forgetFile = (): void => {};
   try {
-    page = await startPage(session);
+    page = await startPage(session, printable(database.kind === 'postgres' ? database.database : path.basename(database.file)));
     process.stdout.write(`Getting ready. Don't click in your app yet.\nIf no browser opens, open this address yourself: ${page.address}\n`);
     forgetFile = openBrowser(page.address);
     if (await Promise.race([session.ready, stopped]) === 'stopped') return;

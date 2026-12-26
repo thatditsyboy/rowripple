@@ -5,7 +5,7 @@ import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import tty from 'node:tty';
 import { parseArgs } from 'node:util';
-import type { Database, Reader } from '../core/result.ts';
+import { NoRoom, type Database, type Reader } from '../core/result.ts';
 import { resultJson, type RunResult } from '../outputs/json/index.ts';
 import { resultText } from '../outputs/terminal/index.ts';
 import { openPostgres } from '../readers/postgres/index.ts';
@@ -61,19 +61,25 @@ export async function run(args: readonly string[], tools: Tools = REAL): Promise
     reader = await signals.orStop(tools.open(database, options.mayTakeLast));
     const readOptions = { noTimeLimit: options.tables.flatMap(tablesCalled) };
     // Room can also be short for a moment only, before the command as well as after it.
-    const before = await signals.orStop(readWithRoom(reader, readOptions));
+    const before = await signals.orStop(readWithRoom(reader, readOptions, undefined, signals.stopped));
     mustExist(options.tables, before);
 
     const exitCode = await signals.whileRunning(start(options.command, options.json === '-'));
     progress = ` The command itself ended with exit code ${exitCode}.`;
-    let result = trusted(before, await signals.orStop(readWithRoom(reader, readOptions)));
+    let result = trusted(before, await signals.orStop(readWithRoom(reader, readOptions, undefined, signals.stopped)));
     let late: number[] = [];
-    const settleSeconds = signals.interrupted() ? 0 : options.settle;
+    let settleSeconds = signals.interrupted() ? 0 : options.settle;
     if (settleSeconds > 0) {
-      await signals.orStop(wait(settleSeconds * 1000));
-      const settled = trusted(before, await signals.orStop(readWithRoom(reader, readOptions)));
-      late = newRows(result, settled);
-      result = settled;
+      await signals.orStop(wait(settleSeconds * 1000, undefined, { signal: signals.stopped }));
+      try {
+        const settled = trusted(before, await signals.orStop(readWithRoom(reader, readOptions, undefined, signals.stopped)));
+        late = newRows(result, settled);
+        result = settled;
+      } catch (e) {
+        if (!(e instanceof NoRoom)) throw e;
+        settleSeconds = 0;
+        say('\nPostgres had no connection to spare for the reading after --settle. This is the result from right after the command.\n');
+      }
     }
     say(`\n${resultText(result, { colour: hasColour(), late: new Set(late) })}`);
     await json?.write({ ...result, run: { exitCode, settleSeconds, late } });
@@ -206,18 +212,25 @@ function start([name = '', ...args]: readonly string[], quiet: boolean): ChildPr
 const cannotStart = (name: string, code?: string): NotStarted =>
   new NotStarted(whyNotStarted(printable(name), code), code === 'ENOENT' ? NOT_FOUND : CANNOT_START);
 
+/** Milliseconds. */
+const ONE_PRESS = 300;
+
 /** Stops our own work at once on Ctrl+C, but leaves a running command the time to end by itself. */
 function catchSignals(): {
   /** Fails when a signal comes before `work` is done. */
   orStop<T>(work: Promise<T>): Promise<T>;
   /** Resolves with the exit code. */
   whileRunning(child: ChildProcess): Promise<number>;
+  /** Aborted when a signal came before the work was done. */
+  readonly stopped: AbortSignal;
   /** Whether a signal came while the command was running. */
   interrupted(): boolean;
   release(): void;
 } {
   let child: ChildProcess | undefined;
   let count = 0;
+  let last = -Infinity;
+  const abort = new AbortController();
   let stop: (e: Interrupted) => void;
   const stopped = new Promise<never>((_resolve, reject) => { stop = reject; });
   stopped.catch(() => {});
@@ -226,7 +239,11 @@ function catchSignals(): {
     try { process.kill(-to.pid!, signal); } catch { /* it has ended */ }
   };
   const onSignal = (signal: NodeJS.Signals): void => {
-    if (!child) { stop(new Interrupted(signal)); return; }
+    // npx passes Ctrl+C on, so one press arrives twice.
+    const isEcho = performance.now() - last < ONE_PRESS;
+    last = performance.now();
+    if (isEcho) return;
+    if (!child) { abort.abort(); stop(new Interrupted(signal)); return; }
     count++;
     if (count > 2) send(child, 'SIGKILL');
     else if (signal !== 'SIGINT' || !HAS_TERMINAL) send(child, signal);
@@ -246,6 +263,7 @@ function catchSignals(): {
         resolve(code ?? 128 + os.constants.signals[signal!]);
       });
     }),
+    stopped: abort.signal,
     interrupted: () => count > 0,
     release: () => { for (const signal of caught) process.removeListener(signal, onSignal); },
   };
