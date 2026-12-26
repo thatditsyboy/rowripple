@@ -1,17 +1,40 @@
-# RowRipple
+<h1>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.svg">
+  <img src="docs/images/banner-light.svg" alt="RowRipple. Click in an app. See which rows changed in its database.">
+</picture>
+</h1>
 
-**Click in an app. See which rows changed in its database.**
+**Click in an app. See which rows changed in its database.** For Postgres and SQLite, on your own computer.
+
+[![npm version](https://img.shields.io/npm/v/rowripple?color=0b6b45)](https://www.npmjs.com/package/rowripple) [![MIT licence](https://img.shields.io/badge/licence-MIT-0b6b45)](LICENSE) ![Postgres 13 to 18, and SQLite](https://img.shields.io/badge/Postgres_13_to_18-SQLite-0b6b45)
+
+## See it in 13 seconds
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.png">
-  <img src="docs/images/demo-light.png" width="800" alt="5 rows changed in 4 tables. Look here: emails got 2 rows that differ only in id.">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/images/demo-dark.png">
+  <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/images/demo-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/demo-dark.gif">
+  <img src="docs/images/demo-light.gif" alt="A demo shop. One click on Place order. RowRipple then shows: 5 rows changed in 4 tables. Look here: emails got 2 rows that differ only in id.">
 </picture>
 
-One order in the demo shop, and it queued the same email twice. Try it, without a database of your own:
+The shop said all was well. RowRipple shows that the one order **queued the same email twice**. Try it yourself, without a database of your own:
 
 ```sh
 npx rowripple demo
 ```
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-dark.svg">
+  <img src="docs/images/how-light.svg" alt="1. RowRipple reads your database. 2. You click in your app. 3. It reads again and shows only the rows that are different.">
+</picture>
+
+- **Nothing to add to your app.** No plugin, no code, no trigger.
+- **It only reads.** RowRipple never writes to your database.
+- **It says what it skipped.** Every table is checked, or named as not checked.
+- **It stays on your computer.** No account and no telemetry.
 
 ## Use it on your own app
 
@@ -88,12 +111,14 @@ npx rowripple run --yes --json changes.json -- npm test
 
 ## Other ways to do this
 
-- **Query logs** can show each statement as it runs. RowRipple shows only which rows ended up different.
-- **A script from an AI agent** may be all you need for one app.
-- **[driftjs](https://github.com/pritam-ago/driftjs)** compares snapshots of Postgres's `public` schema and can restore old rows. RowRipple can't.
-- **[diffium-db](https://github.com/kubeden/diffium-db)** watches rows and structure in Postgres, in the terminal.
-- **[tabletrace](https://github.com/monorka/tabletrace-cli)** watches Postgres tables you pick, in the terminal or a [desktop app](https://github.com/monorka/tabletrace-oss).
-- **[dbwatch](https://github.com/kanchingyg/dbwatch)** compares the rows of a SQLite or local D1 file around a command. It can undo, and has an MCP server.
+| | Good for | Compared with RowRipple |
+|---|---|---|
+| **Query logs** | Seeing each statement as it runs | RowRipple shows only which rows ended up different |
+| **A script from an AI agent** | One app | It may be all you need |
+| **[driftjs](https://github.com/pritam-ago/driftjs)** | Comparing snapshots of Postgres's `public` schema | It can restore old rows. RowRipple can't |
+| **[diffium-db](https://github.com/kubeden/diffium-db)** | Watching rows and structure in Postgres | Works in the terminal |
+| **[tabletrace](https://github.com/monorka/tabletrace-cli)** | Watching Postgres tables you pick | Works in the terminal or a [desktop app](https://github.com/monorka/tabletrace-oss) |
+| **[dbwatch](https://github.com/kanchingyg/dbwatch)** | Comparing a SQLite or local D1 file around a command | It can undo, and has an MCP server |
 
 Pick RowRipple to click in the app and read the result in a browser, or to send a report with values hidden. It names every table it didn't check.
 
